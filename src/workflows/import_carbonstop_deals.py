@@ -208,7 +208,9 @@ def _prochain_index(deals: list, code: str) -> int:
 
 
 def _code_compte(nom: str) -> str:
-    lettres = re.sub(r"[^A-Za-z]", "", _fold(nom))[:3].upper()
+    """Code = 3 premieres lettres du mot SIGNIFICATIF du nom (jamais 'SCIERIE'/'SARL'/...)."""
+    mots = _mots_significatifs(nom)
+    lettres = re.sub(r"[^A-Za-z]", "", _fold(mots[0] if mots else nom))[:3].upper()
     return lettres
 
 
@@ -251,7 +253,7 @@ async def importer(dry_run: bool) -> dict:
             }
             if not payload_compte["Phone"]:
                 del payload_compte["Phone"]
-            rc = zoho.req("POST", "/Accounts", json=payload_compte)
+            rc = zoho.req("POST", "/Accounts", json={"data": [payload_compte]})
             if rc.status_code in (200, 201):
                 dc = rc.json().get("data", [{}])[0]
                 if dc.get("code") in ("SUCCESS", "CREATE_SUCCESS", None):
@@ -266,7 +268,7 @@ async def importer(dry_run: bool) -> dict:
                 continue
         res["compte"] = compte["Account_Name"]
         res["compte_id"] = compte["id"]
-        code = _code_compte(compte["Account_Name"])
+        code = _code_compte(entree["scierie"])
 
         # --- Contacts ---
         contacts = _lire_data(rapport, zoho, f"/Accounts/{compte['id']}/Contacts",
@@ -293,7 +295,7 @@ async def importer(dry_run: bool) -> dict:
                         payload["Email"] = ct["email"]
                     if ct.get("tel"):
                         payload["Phone"] = ct["tel"]
-                    r = zoho.req("POST", "/Contacts", json=payload)
+                    r = zoho.req("POST", "/Contacts", json={"data": [payload]})
                     if r.status_code in (200, 201):
                         d = r.json().get("data", [{}])[0]
                         if d.get("code") in ("SUCCESS", "CREATE_SUCCESS", None):
@@ -325,7 +327,7 @@ async def importer(dry_run: bool) -> dict:
                     actions["action"] = "mise a jour (dry run) : " + ",".join(maj)
                 else:
                     maj["id"] = existant["id"]
-                    r = zoho.req("PUT", "/Contacts", json=maj)
+                    r = zoho.req("PUT", "/Contacts", json={"data": [maj]})
                     if r.status_code == 200:
                         actions["action"] = "mis a jour : " + ",".join(k for k in maj if k != "id")
                         fiche = _verifier_ecriture(rapport, zoho, "Contacts", existant["id"],
@@ -371,7 +373,7 @@ async def importer(dry_run: bool) -> dict:
             }
             if payload["Contact_Name"] is None:
                 del payload["Contact_Name"]
-            r = zoho.req("POST", "/Deals", json=payload)
+            r = zoho.req("POST", "/Deals", json={"data": [payload]})
             if r.status_code in (200, 201):
                 d = r.json().get("data", [{}])[0]
                 if d.get("code") in ("SUCCESS", "CREATE_SUCCESS", None):
