@@ -36,7 +36,7 @@ ETAPE = "Qualification"
 FOURNISSEUR_CARBON_STOP = "968010000002443070"  # CARBON-STOP
 BALISE = "Carbon-Stop"
 MOTS_CREUX = {"scierie", "scieries", "ets", "et", "fils", "freres", "sas", "sasu",
-              "sa", "sarL", "groupe", "vosges", "jurassienne"}
+              "sa", "sarl", "groupe", "vosges", "jurassienne"}
 
 MOTIF_NOTE = ("[05/12/2026] Import Carbon Stop (fichier Carbon-Stop_scieries_all requalifie) : "
               "affaire issue de la prospection Carbon Stop (colonne TermoLegno). "
@@ -109,48 +109,65 @@ def _verifier_ecriture(rapport: dict, zoho: Zoho, module: str, rid: str, champs:
     return r.json().get("data", [{}])[0]
 
 
-def _trouver_compte(rapport: dict, zoho: Zoho, entree: dict) -> dict | None:
-    dept = entree["dept"]
-    cibles = _mots_significatifs(entree["scierie"])
-    if not cibles:
-        cibles = entree["racines"]
-    candidats: dict = {}
-    for racine in entree["racines"]:
-        crit = f"(Account_Name:starts_with:{racine})"
-        r = zoho.req("GET", "/Accounts/search", params={
-            "criteria": crit, "fields": "Account_Name,SIRET,Industry,Billing_Code,Account_Site,Billing_City",
-            "per_page": 50})
+def _tokens(nom: str) -> set[str]:
+    mots = re.sub(r"[^a-z0-9 ]", " ", _fold(nom)).split()
+    return {m for m in mots if m not in MOTS_CREUX and not m.isdigit()}
+
+
+def _charger_comptes(rapport: dict, zoho: Zoho) -> list:
+    """Liste complete des comptes (pagination), pour un rapprochement fiable par mots."""
+    comptes: list = []
+    for page in range(1, 15):
+        r = zoho.req("GET", "/Accounts", params={
+            "fields": "Account_Name,SIRET,Industry,Billing_Code,Account_Site,Billing_City,Phone",
+            "per_page": 200, "page": page})
         if r.status_code == 204:
-            continue
+            break
         if r.status_code != 200:
-            rapport["avertissements"].append(f"Recherche {racine} -> HTTP {r.status_code} : {r.text[:150]}")
-            continue
-        for a in r.json().get("data", []):
-            candidats[a["id"]] = a
-    retenus = []
-    for a in candidats.values():
-        nf = _fold(a["Account_Name"])
-        if not all(m in nf for m in cibles):
-            continue
-        retenus.append(a)
-    if not retenus and candidats:
-        # relachement : le premier mot suffisant + dept si present
-        for a in candidats.values():
-            nf = _fold(a["Account_Name"])
-            site = " ".join(_fold(str(a.get(k) or "")) for k in ("Account_Site", "Billing_Code", "Billing_City"))
-            if cibles[0] in nf and (dept in site or len(candidats) == 1):
+            rapport["avertissements"].append(f"Liste comptes p{page} -> HTTP {r.status_code} : {r.text[:150]}")
+            break
+        body = r.json()
+        comptes.extend(body.get("data", []))
+        if not body.get("info", {}).get("more_records"):
+            break
+    rapport["nb_comptes_lus"] = len(comptes)
+    return comptes
+
+
+def _trouver_compte(rapport: dict, comptes: list, entree: dict) -> dict | None:
+    """Rapprochement par ensemble de mots (les mots creux sont ignores) :
+    0) ensemble exact apres nettoyage, 1) sur-ensemble minimal (moins de mots en trop),
+    2) presence du premier mot significatif. Deux candidats de noms identiques = doublon CRM :
+    on retient celui avec SIRET et on le signale."""
+    cible = _tokens(entree["scierie"])
+    if not cible:
+        return None
+    exacts, proches = [], []
+    for a in comptes:
+        toks = _tokens(a["Account_Name"])
+        if toks == cible:
+            exacts.append(a)
+        elif cible.issubset(toks):
+            proches.append((len(toks - cible), a))
+    retenus = exacts or [a for _, a in sorted(proches)[:1]] if proches or exacts else []
+    if not retenus:
+        racine = entree["racines"][0].lower()
+        for a in comptes:
+            if racine in " ".join(_tokens(a["Account_Name"])):
                 retenus.append(a)
-    # filtrage dept si plusieurs
-    if len(retenus) > 1:
-        filt = [a for a in retenus if dept in " ".join(
-            _fold(str(a.get(k) or "")) for k in ("Account_Site", "Billing_Code", "Billing_City"))]
-        if filt:
-            retenus = filt
-    if len(retenus) == 1:
-        return retenus[0]
+                break
     if not retenus:
         rapport["comptes_introuvables"].append(entree["scierie"])
         return None
+    if len(retenus) > 1:
+        # doublon probable : noms normalises identiques -> preferer SIRET, sinon alerte
+        noms = {_fold(" ".join(sorted(_tokens(a["Account_Name"]))) + " " + _fold(a["Account_Name"])) for a in retenus}
+        with_siret = [a for a in retenus if a.get("SIRET")]
+        if with_siret:
+            rapport["doublons_compte"][entree["scierie"]] = [a["Account_Name"] + " (id " + a["id"] + ")" for a in retenus]
+            return with_siret[0]
+    if len(retenus) == 1:
+        return retenus[0]
     rapport["comptes_ambigus"][entree["scierie"]] = [a["Account_Name"] for a in retenus[:5]]
     return None
 
@@ -195,15 +212,17 @@ async def importer(dry_run: bool) -> dict:
         "date": str(date.today()),
         "comptes_introuvables": [],
         "comptes_ambigus": {},
+        "doublons_compte": {},
         "avertissements": [],
         "resultats": [],
     }
     closing = str(date.today() + timedelta(days=90))
+    comptes = _charger_comptes(rapport, zoho)
     for entree in data:
         res = {"scierie": entree["scierie"], "compte": None, "compte_id": None,
                "contacts": [], "affaires": [], "erreurs": []}
         rapport["resultats"].append(res)
-        compte = _trouver_compte(rapport, zoho, entree)
+        compte = _trouver_compte(rapport, comptes, entree)
         if not compte:
             res["erreurs"].append("Compte introuvable ou ambigu, aucun traitement")
             continue
