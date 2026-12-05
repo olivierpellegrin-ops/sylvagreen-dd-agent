@@ -117,19 +117,28 @@ def _tokens(nom: str) -> set[str]:
 def _charger_comptes(rapport: dict, zoho: Zoho) -> list:
     """Liste complete des comptes (pagination), pour un rapprochement fiable par mots."""
     comptes: list = []
-    for page in range(1, 15):
-        r = zoho.req("GET", "/Accounts", params={
-            "fields": "Account_Name,SIRET,Industry,Billing_Code,Account_Site,Billing_City,Phone",
-            "per_page": 200, "page": page})
+    params = {"fields": "Account_Name,SIRET,Industry,Billing_Code,Account_Site,Billing_City,Phone",
+              "per_page": 200, "page": 1}
+    while True:
+        r = zoho.req("GET", "/Accounts", params=params)
         if r.status_code == 204:
             break
         if r.status_code != 200:
-            rapport["avertissements"].append(f"Liste comptes p{page} -> HTTP {r.status_code} : {r.text[:150]}")
+            rapport["avertissements"].append(f"Liste comptes -> HTTP {r.status_code} : {r.text[:150]}")
             break
         body = r.json()
         comptes.extend(body.get("data", []))
-        if not body.get("info", {}).get("more_records"):
+        info = body.get("info", {})
+        if not info.get("more_records"):
             break
+        token = info.get("next_page_token") or info.get("page_token")
+        if token:
+            params = {"fields": params["fields"], "per_page": 200, "page_token": token}
+        else:
+            if params.get("page"):
+                params["page"] = params["page"] + 1
+            else:
+                break
     rapport["nb_comptes_lus"] = len(comptes)
     return comptes
 
@@ -213,6 +222,8 @@ async def importer(dry_run: bool) -> dict:
         "comptes_introuvables": [],
         "comptes_ambigus": {},
         "doublons_compte": {},
+        "comptes_a_creer": [],
+        "comptes_crees": [],
         "avertissements": [],
         "resultats": [],
     }
@@ -224,8 +235,35 @@ async def importer(dry_run: bool) -> dict:
         rapport["resultats"].append(res)
         compte = _trouver_compte(rapport, comptes, entree)
         if not compte:
-            res["erreurs"].append("Compte introuvable ou ambigu, aucun traitement")
-            continue
+            # compte absent du CRM : creation a partir des donnees du fichier Carbon Stop
+            if dry_run:
+                rapport["comptes_a_creer"].append(entree["scierie"])
+                res["erreurs"].append("Compte absent du CRM : sera cree a partir du fichier Carbon Stop")
+                continue
+            payload_compte = {
+                "Account_Name": entree["scierie"],
+                "Industry": "Scieries",
+                "Phone": entree.get("tel") or "",
+                "Billing_Code": entree.get("cp") or "",
+                "Billing_City": entree.get("commune") or "",
+                "Description": ("[05/12/2026] Compte cree depuis le fichier Carbon Stop "
+                                "(prospection Carbon Stop, scieries) ; SIREN a resoudre."),
+            }
+            if not payload_compte["Phone"]:
+                del payload_compte["Phone"]
+            rc = zoho.req("POST", "/Accounts", json=payload_compte)
+            if rc.status_code in (200, 201):
+                dc = rc.json().get("data", [{}])[0]
+                if dc.get("code") in ("SUCCESS", "CREATE_SUCCESS", None):
+                    compte = {"id": dc.get("details", {}).get("id"),
+                              "Account_Name": entree["scierie"], "SIRET": None}
+                    rapport["comptes_crees"].append(f"{entree['scierie']} (id {compte['id']})")
+                else:
+                    res["erreurs"].append(f"Creation compte refusee : {dc}")
+                    continue
+            else:
+                res["erreurs"].append(f"Creation compte HTTP {rc.status_code} : {rc.text[:200]}")
+                continue
         res["compte"] = compte["Account_Name"]
         res["compte_id"] = compte["id"]
         code = _code_compte(compte["Account_Name"])
@@ -253,6 +291,8 @@ async def importer(dry_run: bool) -> dict:
                         payload["Designation"] = ct["fonction"]
                     if ct.get("email"):
                         payload["Email"] = ct["email"]
+                    if ct.get("tel"):
+                        payload["Phone"] = ct["tel"]
                     r = zoho.req("POST", "/Contacts", json=payload)
                     if r.status_code in (200, 201):
                         d = r.json().get("data", [{}])[0]

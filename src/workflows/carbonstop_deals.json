@@ -1,60 +1,420 @@
 [
- {"scierie": "BERNIN SCIAGE", "dept": "01", "racines": ["BERNIN"],
-  "contacts": [{"prenom": "Dominique", "nom": "Bernin", "fonction": "Responsable", "email": "bernin.sciage@wanadoo.fr"}],
-  "deals": [{"equipement": "Ligne de fabrication de liteaux", "montant": 150000}]},
- {"scierie": "PONCIN SCIERIE", "dept": "01", "racines": ["PONCIN"],
-  "contacts": [{"prenom": "Denis", "nom": "Poncin", "fonction": "Co-gérant"}, {"prenom": "Philippe", "nom": "Poncin", "fonction": "Co-gérant"}],
-  "deals": [{"equipement": "Centre de reprise", "montant": 300000}]},
- {"scierie": "RICHPAL", "dept": "01", "racines": ["RICHPAL"],
-  "contacts": [{"prenom": "Roland", "nom": "Richpal", "fonction": "Représentant", "email": "rolandrichard@richpal.fr"}],
-  "deals": [{"equipement": "Tronçonneuse à paquets de planches pour palette", "montant": 80000}]},
- {"scierie": "SAVOLDELLI FRERES SCIERIE", "dept": "05", "racines": ["SAVOLDELLI"],
-  "contacts": [{"prenom": "Norbert", "nom": "Savoldelli", "fonction": "Co-gérant", "email": "scierie.savoldelli@gmail.com"}, {"prenom": "Laurent", "nom": "Savoldelli", "fonction": "Co-gérant"}],
-  "deals": [{"equipement": "Séchoir 20 m³ (petit séchoir)", "montant": 40000}]},
- {"scierie": "MALAQUI & FILS", "dept": "19", "racines": ["MALAQUI"],
-  "contacts": [{"prenom": "José", "nom": "Ribeiro Peixoto", "fonction": "Directeur général"}],
-  "deals": [{"equipement": "Ligne de triage et empilage", "montant": 400000}]},
- {"scierie": "ORMANCEY SCIERIE", "dept": "21", "racines": ["ORMANCEY"],
-  "contacts": [{"prenom": "Jean-Luc", "nom": "Omancey", "email": "scierie.ormancey@gmail.com"}],
-  "deals": [{"equipement": "Chariot à grumes", "montant": 150000},
-            {"equipement": "Séparateur derrière déligneuse", "montant": 100000}]},
- {"scierie": "BARTHALAY FRERES SCIERIE", "dept": "38", "racines": ["BARTHALAY"],
-  "contacts": [{"prenom": "Thomas", "nom": "Barthalay", "fonction": "Gérant", "email": "barthalayfreres@orange.fr"}],
-  "deals": [{"equipement": "Déligneuse", "montant": 200000}]},
- {"scierie": "GAUTHIER 39 SCIERIE", "dept": "39", "racines": ["GAUTHIER"],
-  "contacts": [{"prenom": "Alain", "nom": "Gauthier", "fonction": "Gérant", "email": "scierie.gauthier39@orange.fr"}],
-  "deals": [{"equipement": "Broyeuse à goulot", "montant": 100000}]},
- {"scierie": "MUTELET SASU", "dept": "39", "racines": ["MUTELET"],
-  "contacts": [{"prenom": "Pierre", "nom": "Mutelet", "email": "pierre.mutelet@mutelet.com"}],
-  "deals": [{"equipement": "Séchoir 150 m³", "montant": 200000}]},
- {"scierie": "GALLI SCIERIE", "dept": "49", "racines": ["GALLI"],
-  "contacts": [{"prenom": "Benoit", "nom": "Galli", "fonction": "Co-gérant"}, {"prenom": "Romain", "nom": "Galli", "fonction": "Co-gérant"}],
-  "deals": [{"equipement": "Détecteur de métaux pour parc à grumes", "montant": 40000}]},
- {"scierie": "MARCHEIX ET FILS SCIERIE", "dept": "63", "racines": ["MARCHEIX"],
-  "contacts": [{"prenom": "Pascal", "nom": "Marcheix", "fonction": "Gérant"}],
-  "deals": [{"equipement": "Petite étuve", "montant": 40000,
-             "note": "Équipement susceptible d'être acheté par le Groupe Auvergne Bois Bûche (bénéficiaire à confirmer)"}]},
- {"scierie": "ANTHOINE SCIERIE", "dept": "74", "racines": ["ANTHOINE"],
-  "contacts": [{"prenom": "Hervé", "nom": "Anthoine", "fonction": "Directeur"}],
-  "deals": [{"equipement": "Slabber", "montant": 250000}]},
- {"scierie": "COLLIN JURASSIENNE", "dept": "88", "racines": ["COLLIN"],
-  "contacts": [{"prenom": "Gautier", "nom": "Collin", "fonction": "Gérant", "email": "scierie-collin-jurassienne@wanadoo.fr"}],
-  "deals": [{"equipement": "Train de parc à grumes", "montant": 350000}]},
- {"scierie": "MANDRAY SCIERIE", "dept": "88", "racines": ["MANDRAY"],
-  "contacts": [{"prenom": "Philippe", "nom": "Mandray", "fonction": "Président"}],
-  "deals": [{"equipement": "Scie de reprise", "montant": 120000}]},
- {"scierie": "MATHIEU JEAN SAS", "dept": "88", "racines": ["MATHIEU"],
-  "contacts": [{"prenom": "Benjamin", "nom": "Mathieu", "fonction": "PDG"}, {"prenom": "Adeline", "nom": "Mathieu", "fonction": "Directrice générale"}],
-  "deals": [{"equipement": "Ligne de triage", "montant": 300000,
-             "note": "Ligne en cours de chiffrage par Carbon Stop"}]},
- {"scierie": "NOLOT VOSGES SCIERIE", "dept": "88", "racines": ["NOLOT"],
-  "contacts": [{"prenom": "Sébastien", "nom": "Nolot", "fonction": "Co-gérant", "email": "scierie.nolot.vosges@orange.fr"}, {"prenom": "Christophe", "nom": "Nolot", "fonction": "Co-gérant, responsable achats"}],
-  "deals": [{"equipement": "Parc à grumes", "montant": 300000},
-            {"equipement": "Écorceuse", "montant": 250000}]},
- {"scierie": "PERRU SCIERIE", "dept": "88", "racines": ["PERRU"],
-  "contacts": [{"prenom": "Marc", "nom": "Perru", "fonction": "Co-gérant"}, {"prenom": "Jean-Yves", "nom": "Perru", "fonction": "Co-gérant", "email": "scierie.perru@wanadoo.fr"}],
-  "deals": [{"equipement": "Séchoir 150 m³ (séchage plaquettes et sciures, fabrication de bûches)", "montant": 200000}]},
- {"scierie": "BRIZARD SCIERIE", "dept": "89", "racines": ["BRIZARD"],
-  "contacts": [{"prenom": "Damien", "nom": "Brizard", "fonction": "PDG", "email": "scieriebrizard@orange.fr"}],
-  "deals": [{"equipement": "Séchoir 150 m³ (grosse capacité)", "montant": 200000}]}
+ {
+  "scierie": "BERNIN SCIAGE",
+  "dept": "01",
+  "racines": [
+   "BERNIN"
+  ],
+  "contacts": [
+   {
+    "prenom": "Dominique",
+    "nom": "Bernin",
+    "fonction": "Responsable",
+    "email": "bernin.sciage@wanadoo.fr"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Ligne de fabrication de liteaux",
+    "montant": 150000
+   }
+  ]
+ },
+ {
+  "scierie": "PONCIN SCIERIE",
+  "dept": "01",
+  "racines": [
+   "PONCIN"
+  ],
+  "contacts": [
+   {
+    "prenom": "Denis",
+    "nom": "Poncin",
+    "fonction": "Co-gérant"
+   },
+   {
+    "prenom": "Philippe",
+    "nom": "Poncin",
+    "fonction": "Co-gérant"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Centre de reprise",
+    "montant": 300000
+   }
+  ]
+ },
+ {
+  "scierie": "RICHPAL",
+  "dept": "01",
+  "racines": [
+   "RICHPAL"
+  ],
+  "contacts": [
+   {
+    "prenom": "Roland",
+    "nom": "Richpal",
+    "fonction": "Représentant",
+    "email": "rolandrichard@richpal.fr",
+    "tel": "0474772213"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Tronçonneuse à paquets de planches pour palette",
+    "montant": 80000
+   }
+  ],
+  "cp": "01100",
+  "commune": "Arbent",
+  "tel": "0474772213"
+ },
+ {
+  "scierie": "SAVOLDELLI FRERES SCIERIE",
+  "dept": "05",
+  "racines": [
+   "SAVOLDELLI"
+  ],
+  "contacts": [
+   {
+    "prenom": "Norbert",
+    "nom": "Savoldelli",
+    "fonction": "Co-gérant",
+    "email": "scierie.savoldelli@gmail.com",
+    "tel": "0680322353"
+   },
+   {
+    "prenom": "Laurent",
+    "nom": "Savoldelli",
+    "fonction": "Co-gérant",
+    "tel": "0680322353"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Séchoir 20 m³ (petit séchoir)",
+    "montant": 40000
+   }
+  ],
+  "cp": "05120",
+  "commune": "Saint-Martin-de-Queyrieres",
+  "tel": "0680322353"
+ },
+ {
+  "scierie": "MALAQUI & FILS",
+  "dept": "19",
+  "racines": [
+   "MALAQUI"
+  ],
+  "contacts": [
+   {
+    "prenom": "José",
+    "nom": "Ribeiro Peixoto",
+    "fonction": "Directeur général"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Ligne de triage et empilage",
+    "montant": 400000
+   }
+  ]
+ },
+ {
+  "scierie": "ORMANCEY SCIERIE",
+  "dept": "21",
+  "racines": [
+   "ORMANCEY"
+  ],
+  "contacts": [
+   {
+    "prenom": "Jean-Luc",
+    "nom": "Omancey",
+    "email": "scierie.ormancey@gmail.com"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Chariot à grumes",
+    "montant": 150000
+   },
+   {
+    "equipement": "Séparateur derrière déligneuse",
+    "montant": 100000
+   }
+  ]
+ },
+ {
+  "scierie": "BARTHALAY FRERES SCIERIE",
+  "dept": "38",
+  "racines": [
+   "BARTHALAY"
+  ],
+  "contacts": [
+   {
+    "prenom": "Thomas",
+    "nom": "Barthalay",
+    "fonction": "Gérant",
+    "email": "barthalayfreres@orange.fr"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Déligneuse",
+    "montant": 200000
+   }
+  ]
+ },
+ {
+  "scierie": "GAUTHIER 39 SCIERIE",
+  "dept": "39",
+  "racines": [
+   "GAUTHIER"
+  ],
+  "contacts": [
+   {
+    "prenom": "Alain",
+    "nom": "Gauthier",
+    "fonction": "Gérant",
+    "email": "scierie.gauthier39@orange.fr"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Broyeuse à goulot",
+    "montant": 100000
+   }
+  ]
+ },
+ {
+  "scierie": "MUTELET SASU",
+  "dept": "39",
+  "racines": [
+   "MUTELET"
+  ],
+  "contacts": [
+   {
+    "prenom": "Pierre",
+    "nom": "Mutelet",
+    "email": "pierre.mutelet@mutelet.com"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Séchoir 150 m³",
+    "montant": 200000
+   }
+  ]
+ },
+ {
+  "scierie": "GALLI SCIERIE",
+  "dept": "49",
+  "racines": [
+   "GALLI"
+  ],
+  "contacts": [
+   {
+    "prenom": "Benoit",
+    "nom": "Galli",
+    "fonction": "Co-gérant"
+   },
+   {
+    "prenom": "Romain",
+    "nom": "Galli",
+    "fonction": "Co-gérant"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Détecteur de métaux pour parc à grumes",
+    "montant": 40000
+   }
+  ]
+ },
+ {
+  "scierie": "MARCHEIX ET FILS SCIERIE",
+  "dept": "63",
+  "racines": [
+   "MARCHEIX"
+  ],
+  "contacts": [
+   {
+    "prenom": "Pascal",
+    "nom": "Marcheix",
+    "fonction": "Gérant"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Petite étuve",
+    "montant": 40000,
+    "note": "Équipement susceptible d'être acheté par le Groupe Auvergne Bois Bûche (bénéficiaire à confirmer)"
+   }
+  ]
+ },
+ {
+  "scierie": "ANTHOINE SCIERIE",
+  "dept": "74",
+  "racines": [
+   "ANTHOINE"
+  ],
+  "contacts": [
+   {
+    "prenom": "Hervé",
+    "nom": "Anthoine",
+    "fonction": "Directeur"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Slabber",
+    "montant": 250000
+   }
+  ]
+ },
+ {
+  "scierie": "COLLIN JURASSIENNE",
+  "dept": "88",
+  "racines": [
+   "COLLIN"
+  ],
+  "contacts": [
+   {
+    "prenom": "Gautier",
+    "nom": "Collin",
+    "fonction": "Gérant",
+    "email": "scierie-collin-jurassienne@wanadoo.fr"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Train de parc à grumes",
+    "montant": 350000
+   }
+  ]
+ },
+ {
+  "scierie": "MANDRAY SCIERIE",
+  "dept": "88",
+  "racines": [
+   "MANDRAY"
+  ],
+  "contacts": [
+   {
+    "prenom": "Philippe",
+    "nom": "Mandray",
+    "fonction": "Président"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Scie de reprise",
+    "montant": 120000
+   }
+  ]
+ },
+ {
+  "scierie": "MATHIEU JEAN SAS",
+  "dept": "88",
+  "racines": [
+   "MATHIEU"
+  ],
+  "contacts": [
+   {
+    "prenom": "Benjamin",
+    "nom": "Mathieu",
+    "fonction": "PDG"
+   },
+   {
+    "prenom": "Adeline",
+    "nom": "Mathieu",
+    "fonction": "Directrice générale"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Ligne de triage",
+    "montant": 300000,
+    "note": "Ligne en cours de chiffrage par Carbon Stop"
+   }
+  ]
+ },
+ {
+  "scierie": "NOLOT VOSGES SCIERIE",
+  "dept": "88",
+  "racines": [
+   "NOLOT"
+  ],
+  "contacts": [
+   {
+    "prenom": "Sébastien",
+    "nom": "Nolot",
+    "fonction": "Co-gérant",
+    "email": "scierie.nolot.vosges@orange.fr"
+   },
+   {
+    "prenom": "Christophe",
+    "nom": "Nolot",
+    "fonction": "Co-gérant, responsable achats"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Parc à grumes",
+    "montant": 300000
+   },
+   {
+    "equipement": "Écorceuse",
+    "montant": 250000
+   }
+  ]
+ },
+ {
+  "scierie": "PERRU SCIERIE",
+  "dept": "88",
+  "racines": [
+   "PERRU"
+  ],
+  "contacts": [
+   {
+    "prenom": "Marc",
+    "nom": "Perru",
+    "fonction": "Co-gérant"
+   },
+   {
+    "prenom": "Jean-Yves",
+    "nom": "Perru",
+    "fonction": "Co-gérant",
+    "email": "scierie.perru@wanadoo.fr"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Séchoir 150 m³ (séchage plaquettes et sciures, fabrication de bûches)",
+    "montant": 200000
+   }
+  ]
+ },
+ {
+  "scierie": "BRIZARD SCIERIE",
+  "dept": "89",
+  "racines": [
+   "BRIZARD"
+  ],
+  "contacts": [
+   {
+    "prenom": "Damien",
+    "nom": "Brizard",
+    "fonction": "PDG",
+    "email": "scieriebrizard@orange.fr"
+   }
+  ],
+  "deals": [
+   {
+    "equipement": "Séchoir 150 m³ (grosse capacité)",
+    "montant": 200000
+   }
+  ]
+ }
 ]
