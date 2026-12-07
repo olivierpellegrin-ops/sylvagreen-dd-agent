@@ -214,13 +214,9 @@ def _structures_settings(rapport: dict, zoho: Zoho) -> dict:
         return out
     corps = r.json()
     champs = corps.get("fields", []) if isinstance(corps, dict) else []
-    rapport["avertissements"].append(
-        f"settings/fields: HTTP 200, cles={list(corps)[:8]}, {len(champs)} champs")
     for f in champs:
         if f.get("api_name") in ("Type", "Lead_Source"):
             fid = f.get("id")
-            rapport["avertissements"].append(
-                f"champ {f.get('api_name')}: id={fid}, cles={list(f)[:12]}")
             rid = zoho.req("GET", f"/settings/fields/{fid}", params={"module": "Deals"})
             if rid.status_code != 200:
                 out[f["api_name"]] = {"http": rid.status_code, "texte": rid.text[:300]}
@@ -241,9 +237,6 @@ def _structures_settings(rapport: dict, zoho: Zoho) -> dict:
                             j = inner
                         break
                 out[f["api_name"]] = j
-                rapport["avertissements"].append(
-                    f"detail {f.get('api_name')}: id={j.get('id') if isinstance(j, dict) else None}, "
-                    f"cles={list(j)[:14] if isinstance(j, dict) else type(j).__name__}")
     return out
 
 
@@ -431,6 +424,77 @@ def _detail_layout(zoho: Zoho, lid: str) -> dict:
     return j if isinstance(j, dict) else {}
 
 
+def _iterer_deals(zoho: Zoho):
+    """Itérateur paginé sur tous les Deals (champs Type/Lead_Source/Tag)."""
+    params = {"fields": "Deal_Name,Type,Lead_Source,Tag", "per_page": 200, "page": 1}
+    for _ in range(10):
+        r = zoho.req("GET", "/Deals", params=params)
+        if r.status_code == 204:
+            return
+        if r.status_code != 200:
+            return
+        body = r.json()
+        for d in body.get("data", []):
+            yield d
+        info = body.get("info", {})
+        if not info.get("more_records"):
+            return
+        token = info.get("next_page_token") or info.get("page_token")
+        if token:
+            params = {"fields": "Deal_Name,Type,Lead_Source,Tag", "per_page": 200,
+                      "page_token": token}
+        elif params.get("page"):
+            params["page"] = params["page"] + 1
+        else:
+            return
+
+
+def _migrer_valeurs_anglaises(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
+    """Migre TOUTES les affaires consommant encore « New Business »/« Partner »
+    (hors périmètre Carbon Stop inclus) vers les valeurs françaises équivalentes,
+    pour pouvoir retirer les valeurs anglaises des listes sans casser personne.
+    """
+    out = {"migrees": [], "erreurs": []}
+    for d in _iterer_deals(zoho):
+        payload = {}
+        if d.get("Type") == TYPE_EN:
+            payload["Type"] = TYPE_FR
+        if d.get("Lead_Source") == SOURCE_EN:
+            payload["Lead_Source"] = SOURCE_FR
+        if not payload:
+            continue
+        if dry_run:
+            out["migrees"].append({"deal": d.get("Deal_Name"), **payload})
+            continue
+        payload["id"] = d["id"]
+        rr = zoho.req("PUT", "/Deals", json={"data": [payload]})
+        ok = False
+        if rr.status_code == 200:
+            corps = rr.json().get("data", [{}])[0]
+            ok = corps.get("code") == "SUCCESS"
+            if not ok:
+                out["erreurs"].append({"deal": d.get("Deal_Name"), "reponse": corps})
+                continue
+        else:
+            out["erreurs"].append({"deal": d.get("Deal_Name"), "http": rr.status_code})
+            continue
+        fr = zoho.req("GET", f"/Deals/{d['id']}",
+                      params={"fields": "Deal_Name,Type,Lead_Source"})
+        fiche = (fr.json().get("data", [{}])[0] if fr.status_code == 200 else {})
+        verif_ok = True
+        if payload.get("Type") and fiche.get("Type") != TYPE_FR:
+            verif_ok = False
+        if payload.get("Lead_Source") and fiche.get("Lead_Source") != SOURCE_FR:
+            verif_ok = False
+        out["migrees"].append({"deal": d.get("Deal_Name"), **{
+            k: v for k, v in payload.items() if k != "id"}, "verif": verif_ok})
+        if not verif_ok:
+            out["erreurs"].append({"deal": d.get("Deal_Name"),
+                                   "relecture": {"Type": fiche.get("Type"),
+                                                 "Lead_Source": fiche.get("Lead_Source")}})
+    return out
+
+
 def _supprimer_valeurs_layouts(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
     """Retire « New Business » et « Partner » des listes : PATCH settings/layouts/{id}
     en ne persistant que les valeurs a garder (les autres passent en unused).
@@ -550,6 +614,9 @@ async def chiffrer(dry_run: bool) -> dict:
             struct = _detail_champ(rapport, zoho, struct["id"])  # structure fraiche
         rapport["picklists"]["ajout"][api] = _ajouter_valeurs(
             rapport, zoho, api, struct, [ajout], dry_run)
+
+    # --- ETAPE A2 : migration des affaires hors Carbon Stop encore anglaises ---
+    rapport["migration_valeurs"] = _migrer_valeurs_anglaises(rapport, zoho, dry_run)
 
     # --- ETAPE B : chiffrage des deals balises ---
     comptes = _charger_comptes(rapport, zoho)
