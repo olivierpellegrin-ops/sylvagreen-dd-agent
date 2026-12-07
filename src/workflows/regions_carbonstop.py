@@ -19,6 +19,7 @@ dry_run=True : lecture seule, rapport previsionnel, RIEN n'est ecrit.
 from __future__ import annotations
 
 import os
+import unicodedata
 
 import mistralai.workflows as workflows
 from mistralai.workflows import workflow
@@ -30,6 +31,7 @@ with workflow.unsafe.imports_passed_through():
 ZOHO_ACCOUNTS = "https://accounts.zoho.eu/oauth/v2/token"
 ZOHO_CRM = "https://www.zohoapis.eu/crm/v8"
 PAPPERS_ENTREPRISE = "https://api.pappers.fr/v2/entreprise"
+PAPPERS_RECHERCHE = "https://api.pappers.fr/v2/recherche"
 
 BALISE = "Carbon-Stop"
 PIPELINE = "Refinancement"
@@ -50,6 +52,46 @@ class RegionsInput(BaseModel):
 
 def _norm(v) -> str:
     return (v or "").strip()
+
+
+def _sans_accents(s: str) -> str:
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch)
+    )
+
+
+async def _region_par_nom(client, nom: str) -> str:
+    """Recherche Pappers par nom : region du siege si resultat UNIQUE et
+    similaire (premier mot significatif retrouve dans la denomination).
+    Jamais de SIREN devine : en cas de doute, renvoie vide."""
+    nom = _norm(nom)
+    if not nom:
+        return ""
+    deja = set()
+    for q in (nom, nom.split()[0]):
+        if not q or q in deja:
+            continue
+        deja.add(q)
+        r = await client.get(
+            PAPPERS_RECHERCHE,
+            params={"api_token": os.environ.get("PAPPERS_API_KEY", ""), "q": q},
+        )
+        if r.status_code != 200:
+            continue
+        body = r.json() or {}
+        resultats = body.get("resultats") or []
+        if len(resultats) != 1 or body.get("total_results") != 1:
+            continue
+        p = resultats[0]
+        nom_p = _sans_accents(_norm(p.get("nom_entreprise")).lower())
+        mot = _sans_accents(nom.split()[0].lower())
+        if len(mot) >= 4 and mot not in nom_p:
+            continue
+        siege = p.get("siege") or {}
+        region = _norm(siege.get("region"))
+        if region:
+            return region
+    return ""
 
 
 def _a_la_balise(d: dict) -> bool:
@@ -178,11 +220,16 @@ async def remplir_regions(dry_run: bool) -> dict:
                         f"{c.get('nom')} : Pappers {rp['erreur']}, repli Billing_State."
                     )
             else:
-                c["region"] = None
-                c["source_region"] = "inconnue"
-                rapport["avertissements"].append(
-                    f"{c.get('nom')} : ni SIREN exploitable ni Billing_State, région introuvable."
-                )
+                region_nom = await _region_par_nom(client, c.get("nom") or "")
+                if region_nom:
+                    c["region"] = region_nom
+                    c["source_region"] = "Pappers (recherche nom)"
+                else:
+                    c["region"] = None
+                    c["source_region"] = "inconnue"
+                    rapport["avertissements"].append(
+                        f"{c.get('nom')} : ni SIREN exploitable ni Billing_State, région introuvable."
+                    )
 
         for a in affaires:
             c = comptes.get(a["compte_id"]) or {}
@@ -190,6 +237,10 @@ async def remplir_regions(dry_run: bool) -> dict:
             a["source_region"] = c.get("source_region")
 
         if dry_run:
+            rapport["affaires"] = [
+                {k: a[k] for k in ("deal", "compte", "region", "source_region")}
+                for a in affaires
+            ]
             return rapport
 
         # --- ETAPE D : champ « Region » sur Deals (creation idempotente) ---
@@ -285,6 +336,13 @@ async def remplir_regions(dry_run: bool) -> dict:
                 rapport["avertissements"].append(
                     f"{a['deal']} non conforme : {ecarts}"
                 )
+        rapport["affaires"] = [
+            {
+                k: a.get(k)
+                for k in ("deal", "compte", "region", "source_region", "action", "verification")
+            }
+            for a in affaires
+        ]
         return rapport
 
 
