@@ -60,13 +60,15 @@ def _sans_accents(s: str) -> str:
     )
 
 
-async def _region_par_nom(client, nom: str) -> str:
+async def _region_par_nom(client, nom: str) -> dict:
     """Recherche Pappers par nom : region du siege si resultat UNIQUE et
     similaire (premier mot significatif retrouve dans la denomination).
-    Jamais de SIREN devine : en cas de doute, renvoie vide."""
+    Jamais de SIREN devine : en cas de doute, region vide. Renvoie aussi
+    les diagnostics (http, total) pour le rapport."""
     nom = _norm(nom)
+    out: dict = {"region": "", "http": None, "total": None, "denomination": ""}
     if not nom:
-        return ""
+        return out
     deja = set()
     for q in (nom, nom.split()[0]):
         if not q or q in deja:
@@ -77,9 +79,12 @@ async def _region_par_nom(client, nom: str) -> str:
             params={"api_token": os.environ.get("PAPPERS_API_KEY", ""), "q": q},
         )
         if r.status_code != 200:
+            out["http"] = r.status_code
             continue
         body = r.json() or {}
         resultats = body.get("resultats") or []
+        out["http"] = 200
+        out["total"] = body.get("total_results")
         if len(resultats) != 1 or body.get("total_results") != 1:
             continue
         p = resultats[0]
@@ -90,8 +95,10 @@ async def _region_par_nom(client, nom: str) -> str:
         siege = p.get("siege") or {}
         region = _norm(siege.get("region"))
         if region:
-            return region
-    return ""
+            out["region"] = region
+            out["denomination"] = _norm(p.get("nom_entreprise"))
+            return out
+    return out
 
 
 def _a_la_balise(d: dict) -> bool:
@@ -209,6 +216,14 @@ async def remplir_regions(dry_run: bool) -> dict:
         # region retenue par compte : Pappers d'abord, repli Billing_State
         for c in comptes.values():
             rp = regions_pappers.get(c.get("siren") or "", {})
+            if not c.get("siren"):
+                c["pappers"] = "sans SIREN sur le compte"
+            elif rp.get("region"):
+                c["pappers"] = rp["region"]
+            elif "erreur" in rp:
+                c["pappers"] = f"échec {rp['erreur']}"
+            else:
+                c["pappers"] = "région vide"
             if rp.get("region"):
                 c["region"] = rp["region"]
                 c["source_region"] = "Pappers (siège)"
@@ -220,9 +235,14 @@ async def remplir_regions(dry_run: bool) -> dict:
                         f"{c.get('nom')} : Pappers {rp['erreur']}, repli Billing_State."
                     )
             else:
-                region_nom = await _region_par_nom(client, c.get("nom") or "")
-                if region_nom:
-                    c["region"] = region_nom
+                rn = await _region_par_nom(client, c.get("nom") or "")
+                c["recherche_nom"] = {
+                    "http": rn.get("http"),
+                    "total": rn.get("total"),
+                    "denomination": rn.get("denomination"),
+                }
+                if rn.get("region"):
+                    c["region"] = rn["region"]
                     c["source_region"] = "Pappers (recherche nom)"
                 else:
                     c["region"] = None
@@ -240,6 +260,21 @@ async def remplir_regions(dry_run: bool) -> dict:
             rapport["affaires"] = [
                 {k: a[k] for k in ("deal", "compte", "region", "source_region")}
                 for a in affaires
+            ]
+            rapport["comptes"] = [
+                {
+                    k: c.get(k)
+                    for k in (
+                        "nom",
+                        "siren",
+                        "billing_state",
+                        "pappers",
+                        "recherche_nom",
+                        "region",
+                        "source_region",
+                    )
+                }
+                for c in comptes.values()
             ]
             return rapport
 
