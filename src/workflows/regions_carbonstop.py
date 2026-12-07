@@ -84,8 +84,8 @@ async def _region_par_nom(client, nom: str) -> dict:
         body = r.json() or {}
         resultats = body.get("resultats") or []
         out["http"] = 200
-        out["total"] = body.get("total_results")
-        if len(resultats) != 1 or body.get("total_results") != 1:
+        out["total"] = body.get("total_results", body.get("total"))
+        if len(resultats) != 1:
             continue
         p = resultats[0]
         nom_p = _sans_accents(_norm(p.get("nom_entreprise")).lower())
@@ -210,7 +210,13 @@ async def remplir_regions(dry_run: bool) -> dict:
             if rp.status_code != 200:
                 regions_pappers[siren] = {"erreur": f"HTTP {rp.status_code}"}
                 continue
-            siege = (rp.json() or {}).get("siege") or {}
+            body = rp.json() or {}
+            if "siege_brut" not in rapport:
+                rapport["siege_brut"] = {
+                    "cles_reponse": list(body.keys())[:40],
+                    "siege": body.get("siege"),
+                }
+            siege = body.get("siege") or {}
             regions_pappers[siren] = {"region": _norm(siege.get("region"))}
 
         # region retenue par compte : Pappers d'abord, repli Billing_State
