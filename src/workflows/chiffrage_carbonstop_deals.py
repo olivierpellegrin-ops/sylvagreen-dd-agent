@@ -658,10 +658,14 @@ def _iterer_deals_champs(zoho: Zoho, champs: str):
 
 def _ajouter_valeur_base_remu(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
     """Assure la présence de la valeur « Gains » dans la picklist
-    Base_de_r_mun_ration (ajout idempotent via PATCH settings/fields)."""
+    Base_de_r_mun_ration. Le champ est un champ personnalisé créé dans le
+    layout Refinancement : le PATCH settings/fields répond SUCCESS mais
+    n'attache PAS la valeur au layout (constaté le 07/12 : valeur invisible
+    en relecture). Méthode fiable = PATCH settings/layouts/{id} en
+    persistant les valeurs existantes + la nouvelle (recette layout v8)."""
     res = {"champ": "Base_de_r_mun_ration", "valeur": BASE_REMU,
-           "ajoutee": False, "deja_presente": False, "http": None,
-           "reponse": None, "erreur": None}
+           "deja_presente": False, "ajoutee": False, "http": None,
+           "reponse": None, "erreur": None, "layouts": []}
     r = zoho.req("GET", "/settings/fields", params={"module": "Deals"})
     if r.status_code != 200:
         res["erreur"] = f"GET settings/fields -> HTTP {r.status_code}"
@@ -671,31 +675,74 @@ def _ajouter_valeur_base_remu(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
     if not f:
         res["erreur"] = "champ Base_de_r_mun_ration introuvable"
         return res
-    det = _detail_champ(rapport, zoho, f["id"])
-    actuels = {v.get("actual_value") for v in (det.get("pick_list_values") or [])}
-    res["valeurs_avant"] = sorted(x for x in actuels if x)
-    if BASE_REMU in actuels:
-        res["deja_presente"] = True
+    field_id = f.get("id")
+    res["field_id"] = field_id
+    # etat module-level (informatif : les valeurs visibles dependant du layout)
+    det = _detail_champ(rapport, zoho, field_id)
+    res["valeurs_module"] = sorted(
+        str(v.get("actual_value")) for v in (det.get("pick_list_values") or []))
+    # parcours des layouts : ou le champ vit-il, quelles valeurs y sont visibles
+    rl = zoho.req("GET", "/settings/layouts", params={"module": "Deals"})
+    if rl.status_code != 200:
+        res["erreur"] = f"GET layouts -> HTTP {rl.status_code}"
         return res
-    if dry_run:
-        res["ajoutee"] = "prevue"
-        return res
-    corps = {"fields": [{"pick_list_values": [
-        {"actual_value": BASE_REMU, "display_value": BASE_REMU}]}]}
-    pr = zoho.req("PATCH", f"/settings/fields/{f['id']}",
-                  params={"module": "Deals"}, json=corps)
-    res["http"] = pr.status_code
-    try:
-        res["reponse"] = pr.json()
-    except Exception:
-        res["reponse"] = pr.text[:300]
-    apres = _detail_champ(rapport, zoho, f["id"])
-    actuels2 = {v.get("actual_value") for v in (apres.get("pick_list_values") or [])}
-    res["valeurs_apres"] = sorted(x for x in actuels2 if x)
-    if BASE_REMU in actuels2:
-        res["ajoutee"] = True
-    else:
-        res["erreur"] = f"{BASE_REMU} absente en relecture"
+    for lay in rl.json().get("layouts", []):
+        lid = lay.get("id")
+        detail = _detail_layout(zoho, lid)
+        trouve = False
+        for sec in (detail.get("sections") or []):
+            for fl in (sec.get("fields") or []):
+                if fl.get("api_name") != "Base_de_r_mun_ration" and fl.get("id") != field_id:
+                    continue
+                trouve = True
+                vals = [v for v in (fl.get("pick_list_values") or []) if v.get("id")]
+                entry = {"layout": detail.get("name") or lay.get("name"),
+                         "layout_id": lid, "section_id": sec.get("id"),
+                         "field_id": fl.get("id") or field_id,
+                         "valeurs_avant": sorted(str(v.get("actual_value")) for v in vals)}
+                res["layouts"].append(entry)
+                if BASE_REMU in {str(v.get("actual_value")) for v in vals}:
+                    entry["deja_presente"] = True
+                    res["deja_presente"] = True
+                    continue
+                if dry_run:
+                    entry["ajout_prevu"] = True
+                    continue
+                # persiste les existantes + la nouvelle (sinon elles passent unused)
+                persistes = [{"id": v["id"],
+                              "display_value": v.get("display_value") or v.get("actual_value")}
+                             for v in vals]
+                persistes.append({"actual_value": BASE_REMU, "display_value": BASE_REMU})
+                corps = {"layouts": [{"id": lid, "sections": [{
+                    "id": sec.get("id"),
+                    "fields": [{"id": fl.get("id") or field_id,
+                                "pick_list_values": persistes}]}]}]}
+                pr = zoho.req("PATCH", f"/settings/layouts/{lid}",
+                              params={"module": "Deals"}, json=corps)
+                entry["http"] = pr.status_code
+                try:
+                    entry["reponse"] = pr.json()
+                except Exception:
+                    entry["reponse"] = pr.text[:300]
+                apres = _detail_layout(zoho, lid)
+                ok = False
+                for sec2 in (apres.get("sections") or []):
+                    for fl2 in (sec2.get("fields") or []):
+                        if fl2.get("api_name") == "Base_de_r_mun_ration" or fl2.get("id") == field_id:
+                            actuels = {str(v.get("actual_value")) for v in (fl2.get("pick_list_values") or [])}
+                            entry["valeurs_apres"] = sorted(actuels)
+                            ok = BASE_REMU in actuels
+                entry["ajoutee"] = ok
+                if ok:
+                    res["ajoutee"] = True
+                else:
+                    res["erreur"] = f"{BASE_REMU} absente du layout en relecture"
+                break
+            if entry.get("ajoutee") is not None or entry.get("deja_presente") or entry.get("ajout_prevu") or entry.get("http"):
+                break
+        res["champ_dans_layout"] = res.get("champ_dans_layout") or trouve
+    if not res["layouts"]:
+        res["erreur"] = (res["erreur"] or "") + " champ absent de tous les layouts"
     return res
 
 
