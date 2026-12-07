@@ -49,16 +49,16 @@ Passe « chiffrage officiel credit-bail » (mode="officiel", 08/12/2026, D1-D4) 
     Montant_Total_payer, Marge_d_int_r_ts (marge en % du montant finance),
     TRI_annuel, Revenu_financier_ann_e_1, Base_de_r_mun_ration,
     convention_holding, Amount (= commission), note datee.
-  - Loyers_intercalaires / Frais_de_dossier : crees mais volontairement non
-    remplis (pas de donnees TEST) ; Marge_de_taux : champ formula Zoho,
-    calcule par le CRM, jamais ecrit.
+  - Loyers_intercalaires : volontairement non rempli (calendrier reel) ;
+    Marge_de_taux : champ formula Zoho, calcule par le CRM, jamais ecrit.
   - Remplace les anciennes notes (chiffrage TEST 75 % + convention base gains).
 
 mode : "convention" (defaut) = passe convention holding seule ;
         "complet" = pipeline d'origine (picklists + chiffrage + retrait) ;
-        "officiel" = chiffrage officiel credit-bail (decisions D1-D7 :
-        D6 frais de dossier 1 % revenu direct holding, D7 capital engage
-        holding 10 % + TRI sur capital engage).
+        "officiel" = chiffrage officiel credit-bail (decisions D1-D7,
+        D6 v2 : frais de dossier = frais ORGANISME refactures au client
+        MAJORES, seule la majoration est un revenu holding ; D7 capital
+        engage holding 10 % + TRI sur capital engage).
 dry_run=True : lecture seule, rien n'est ecrit.
 """
 
@@ -148,9 +148,13 @@ TAUX_REFINANCEMENT_TEST = 4.5   # D1 : cout des fonds TEST (fourchette 4-5 %)
 PCT_VR_OFFICIEL = 4.0           # D2 : % VR fixe (option d'achat marche)
 PCT_CONVENTION_OFFICIELLE = 25.0  # D4 : 25 % de la marge d'interets
 BASE_REMU_OFFICIELLE = "Marge d'intérêts"
-# D6 (08/12 au soir) : frais de dossier factures par la holding au client,
-# revenu direct holding, HORS base de la commission.
-PCT_FRAIS_DOSSIER = 1.0
+# D6 v2 (révision Olivier) : les frais de dossier sont ceux de l'ORGANISME
+# bancaire (coût, saisi avec la grille REP-) ; la holding les REFACTURE au
+# client MAJORES (décision : scénario majoré, ex. organisme 0,5 % refacturés
+# 1 %). Seule la majoration est un revenu de la holding, HORS base de
+# commission (Amount reste 25 % de la marge d'intérêts).
+PCT_FRAIS_ORGANISME_TEST = 0.5   # frais facturés par l'organisme (TEST)
+PCT_FRAIS_REFACTURES_TEST = 1.0  # frais refacturés au client (TEST)
 # D7 (08/12 au soir) : capital engage holding en TEST (modele Lesbats 10 %).
 PART_CAPITAL_ENGAGE_TEST = 10.0
 CHAMPS_A_CREER = [
@@ -158,6 +162,8 @@ CHAMPS_A_CREER = [
      "data_type": "currency"},
     {"field_label": "TRI sur capital engagé", "api_name": "TRI_capital_engag",
      "data_type": "percent"},
+    {"field_label": "Frais refacturés client", "api_name": "Frais_refactur_s_client",
+     "data_type": "currency"},
 ]
 
 NOTE_OFFICIELLE = (
@@ -196,6 +202,28 @@ NOTE_OFFICIELLE_V2 = (
     "intercalaires : au cas par cas selon le calendrier de fabrication."
 )
 MARQUEUR_NOTE_OFFICIELLE_V2 = "frais de dossier et TRI sur capital engagé"
+NOTE_OFFICIELLE_V3 = (
+    "[08/12/2026] Chiffrage officiel crédit-bail (D1-D7, révision v3 : frais "
+    "de dossier organisme refacturés) : loyer mensuel = annuité sur (montant "
+    "à financer - valeur résiduelle actualisée) au taux nominal 8 %/an ; "
+    "valeur résiduelle = 4 % du montant à financer (option d'achat, payée en "
+    "sus au terme) ; montant total à payer = loyers cumulés + valeur "
+    "résiduelle + frais de dossier refacturés. Taux de refinancement "
+    "organisme (test) : 4,5 %/an ; loyers mensuels de référence = annuité au "
+    "taux de refinancement. Marge d'intérêts (champ %) = marge de taux "
+    "cumulée en % du montant à financer ; commission SylvaGreen Management = "
+    "25 % de la marge d'intérêts (base de rémunération : Marge d'intérêts). "
+    "Frais de dossier = frais facturés par l'organisme (test : 0,5 % du "
+    "montant à financer), refacturés au client majorés (test : 1 %) : seule "
+    "la majoration est un revenu de la holding, en sus de la commission. "
+    "Capital engagé holding (test) = 10 % du montant à financer ; TRI sur "
+    "capital engagé = (marge d'intérêts + majoration des frais) / capital "
+    "engagé / durée en années. TRI annuel = marge d'intérêts / montant à "
+    "financer / durée en années ; revenu financier année 1 = intérêts du "
+    "contrat sur les 12 premiers loyers. Loyers intercalaires : au cas par "
+    "cas selon le calendrier de fabrication."
+)
+MARQUEUR_NOTE_OFFICIELLE_V3 = "frais de dossier organisme refacturés"
 
 CHAMPS_OFFICIEL = (
     "Deal_Name,Tag,Pipeline,Stage,Montant_financer,Dur_e_des_loyers,"
@@ -203,7 +231,8 @@ CHAMPS_OFFICIEL = (
     "Loyers_mensuels_de_r_f_rence,Valeur_r_siduelle,Marge_d_int_r_ts,"
     "TRI_annuel,Revenu_financier_ann_e_1,Montant_Total_payer,"
     "Base_de_r_mun_ration,convention_holding,Frais_de_dossier,"
-    "Capital_engag_holding,TRI_capital_engag,Amount,Description"
+    "Frais_refactur_s_client,Capital_engag_holding,TRI_capital_engag,"
+    "Amount,Description"
 )
 
 MOTS_CREUX = {"scierie", "scieries", "ets", "et", "fils", "freres", "sas", "sasu",
@@ -231,7 +260,8 @@ class ChiffrageInput(BaseModel):
     taux_refinancement: float = TAUX_REFINANCEMENT_TEST
     vr_fix: float = PCT_VR_OFFICIEL
     pct_convention: float = PCT_CONVENTION_OFFICIELLE
-    pct_frais_dossier: float = PCT_FRAIS_DOSSIER
+    pct_frais_organisme: float = PCT_FRAIS_ORGANISME_TEST
+    pct_frais_refactures: float = PCT_FRAIS_REFACTURES_TEST
     part_capital_engage_pct: float = PART_CAPITAL_ENGAGE_TEST
 
 
@@ -377,22 +407,28 @@ def _interets_annee_1(base: float, loyer: float, taux_pct: float) -> float:
 
 def _calculs_officiels(montant: float, duree: int, taux_client: float,
                        taux_refi: float, vr_fix_pct: float,
-                       pct_convention: float, pct_frais: float = 1.0,
-                       part_capital_pct: float = 10.0) -> dict:
-    """Derive TOUT le chiffrage officiel credit-bail des parametres D1-D7."""
+                       pct_convention: float,
+                       pct_frais: float = PCT_FRAIS_ORGANISME_TEST,
+                       pct_frais_refact: float = PCT_FRAIS_REFACTURES_TEST,
+                       part_capital_pct: float = PART_CAPITAL_ENGAGE_TEST) -> dict:
+    """Derive TOUT le chiffrage officiel credit-bail des parametres D1-D7
+    (D6 v2 : frais organisme refactures majores au client)."""
     vr = round(montant * vr_fix_pct / 100.0, 2)
     loyer_client = _loyer_credit_bail(montant, vr, taux_client, duree)
     loyer_org = _loyer_credit_bail(montant, vr, taux_refi, duree)
     base_client = _base_amortissable(montant, vr, taux_client, duree)
     total_loyers = round(loyer_client * duree, 2)
-    total_payer = round(total_loyers + vr, 2)
+    frais_dossier = round(montant * pct_frais / 100.0, 2)
+    frais_refactures = round(montant * pct_frais_refact / 100.0, 2)
+    # seule la majoration de refacturation est un revenu de la holding
+    revenu_frais = round(max(0.0, frais_refactures - frais_dossier), 2)
+    total_payer = round(total_loyers + vr + frais_refactures, 2)
     marge = round((loyer_client - loyer_org) * duree, 2)
     commission = round(marge * pct_convention / 100.0, 2)
-    frais_dossier = round(montant * pct_frais / 100.0, 2)
     capital_engage = round(montant * part_capital_pct / 100.0, 2)
     ans = duree / 12.0
     tri_capital_engage = (
-        round((marge + frais_dossier) / capital_engage / ans * 100.0, 2)
+        round((marge + revenu_frais) / capital_engage / ans * 100.0, 2)
         if capital_engage > 0 else None)
     return {
         "vr": vr,
@@ -405,6 +441,8 @@ def _calculs_officiels(montant: float, duree: int, taux_client: float,
         "marge_interets_pct": round(marge / montant * 100.0, 2),
         "commission": commission,
         "frais_dossier": frais_dossier,
+        "frais_refactures": frais_refactures,
+        "revenu_frais": revenu_frais,
         "capital_engage": capital_engage,
         "tri_capital_engage": tri_capital_engage,
         "tri_annuel_pct": round(marge / montant / ans * 100.0, 2),
@@ -1021,20 +1059,23 @@ def _assurer_champs(rapport: dict, zoho: Zoho, specs: list, dry_run: bool) -> di
 def _chiffrage_officiel(rapport: dict, zoho: Zoho, dry_run: bool,
                         taux_refi: float, vr_fix: float,
                         pct_convention: float, pct_frais: float,
+                        pct_frais_refact: float,
                         part_capital_pct: float) -> dict:
-    """Passe chiffrage officiel credit-bail (decisions D1-D7) sur les
+    """Passe chiffrage officiel credit-bail (decisions D1-D7, D6 v2) sur les
     affaires balisées : loyer = annuité sur (montant - VR actualisée),
     VR = % VR fixé du montant, loyers de référence organisme au taux de
     refinancement, marge d'intérêts, commission = pct x marge, frais de
-    dossier (D6, revenu direct holding), capital engagé holding + TRI sur
+    dossier ORGANISME refacturés au client MAJORES (D6 v2 : seule la
+    majoration est un revenu holding), capital engagé holding + TRI sur
     capital engagé (D7), TRI annuel, revenu financier année 1, montant
-    total à payer = loyers + VR ; remplace les anciennes notes, vérifie
-    TOUT en relecture."""
+    total à payer = loyers + VR + frais refacturés ; remplace les anciennes
+    notes, vérifie TOUT en relecture."""
     out = {"affaires": [], "nb": 0, "nb_chiffrees": 0, "nb_deja_conformes": 0,
            "parametres": {"taux_refinancement": taux_refi,
                           "vr_fix_pct": vr_fix,
                           "pct_convention": pct_convention,
-                          "pct_frais_dossier": pct_frais,
+                          "pct_frais_organisme": pct_frais,
+                          "pct_frais_refactures": pct_frais_refact,
                           "part_capital_engage_pct": part_capital_pct},
            "picklist_marge": _assurer_valeur_picklist(
                rapport, zoho, "Base_de_r_mun_ration", BASE_REMU_OFFICIELLE, dry_run),
@@ -1074,7 +1115,7 @@ def _chiffrage_officiel(rapport: dict, zoho: Zoho, dry_run: bool,
         taux_client = float(taux_brut)
         c = _calculs_officiels(montant, duree, taux_client,
                                taux_refi, vr_fix, pct_convention,
-                               pct_frais, part_capital_pct)
+                               pct_frais, pct_frais_refact, part_capital_pct)
         cible = {
             "Taux_de_refinancement": taux_refi,
             "VR_fix": vr_fix,
@@ -1089,6 +1130,7 @@ def _chiffrage_officiel(rapport: dict, zoho: Zoho, dry_run: bool,
             "convention_holding": pct_convention,
             "Amount": c["commission"],
             "Frais_de_dossier": c["frais_dossier"],
+            "Frais_refactur_s_client": c["frais_refactures"],
             "Capital_engag_holding": c["capital_engage"],
             "TRI_capital_engag": c["tri_capital_engage"],
         }
@@ -1099,7 +1141,7 @@ def _chiffrage_officiel(rapport: dict, zoho: Zoho, dry_run: bool,
                   **{k: v for k, v in c.items()}})
         divergents = {k: v for k, v in cible.items() if not _egal(d.get(k), v)}
         desc = str(d.get("Description") or "")
-        note_presente = MARQUEUR_NOTE_OFFICIELLE_V2 in desc
+        note_presente = MARQUEUR_NOTE_OFFICIELLE_V3 in desc
         if not divergents and note_presente:
             a["action"] = "deja conforme"
             out["nb_deja_conformes"] += 1
@@ -1117,10 +1159,11 @@ def _chiffrage_officiel(rapport: dict, zoho: Zoho, dry_run: bool,
                              .replace(NOTE_CHIFFRAGE, "")
                              .replace(NOTE_CONVENTION_ANCIENNE, "")
                              .replace(NOTE_CONVENTION, "")
-                             .replace(NOTE_OFFICIELLE, "")).strip()
+                             .replace(NOTE_OFFICIELLE, "")
+                             .replace(NOTE_OFFICIELLE_V2, "")).strip()
             payload["Description"] = (
                 desc_nettoyee + ("\n\n" if desc_nettoyee else "")
-                + NOTE_OFFICIELLE_V2).strip()
+                + NOTE_OFFICIELLE_V3).strip()
         r = zoho.req("PUT", "/Deals", json={"data": [payload]})
         if r.status_code == 200:
             corps = r.json().get("data", [{}])[0]
@@ -1142,7 +1185,7 @@ def _chiffrage_officiel(rapport: dict, zoho: Zoho, dry_run: bool,
             continue
         fiche = fr.json().get("data", [{}])[0]
         ecarts = [k for k, v in cible.items() if not _egal(fiche.get(k), v)]
-        if MARQUEUR_NOTE_OFFICIELLE_V2 not in str(fiche.get("Description") or ""):
+        if MARQUEUR_NOTE_OFFICIELLE_V3 not in str(fiche.get("Description") or ""):
             ecarts.append("note chiffrage officiel")
         if fiche.get("Pipeline") != PIPELINE:
             ecarts.append("pipeline")
@@ -1163,6 +1206,7 @@ def _chiffrage_officiel(rapport: dict, zoho: Zoho, dry_run: bool,
             "pct_convention": fiche.get("convention_holding"),
             "amount_commission": fiche.get("Amount"),
             "frais_dossier": fiche.get("Frais_de_dossier"),
+            "frais_refactures_client": fiche.get("Frais_refactur_s_client"),
             "capital_engage_holding": fiche.get("Capital_engag_holding"),
             "tri_capital_engage": fiche.get("TRI_capital_engag"),
             "marge_interets_attendue": c["marge_interets"],
@@ -1286,7 +1330,8 @@ async def chiffrer(dry_run: bool, mode: str = "convention",
                    taux_refi: float = TAUX_REFINANCEMENT_TEST,
                    vr_fix: float = PCT_VR_OFFICIEL,
                    pct_conv: float = PCT_CONVENTION_OFFICIELLE,
-                   frais_dd: float = PCT_FRAIS_DOSSIER,
+                   frais_org: float = PCT_FRAIS_ORGANISME_TEST,
+                   frais_refact: float = PCT_FRAIS_REFACTURES_TEST,
                    part_cap: float = PART_CAPITAL_ENGAGE_TEST) -> dict:
     data = json.loads((Path(__file__).parent / "carbonstop_deals.json").read_text(encoding="utf-8"))
     zoho = Zoho()
@@ -1317,12 +1362,14 @@ async def chiffrer(dry_run: bool, mode: str = "convention",
             "D2_pct_vr": vr_fix,
             "D3_base": BASE_REMU_OFFICIELLE,
             "D4_pct_convention": pct_conv,
-            "D6_pct_frais_dossier": frais_dd,
+            "D6_pct_frais_organisme": frais_org,
+            "D6_pct_frais_refactures": frais_refact,
             "D7_part_capital_engage_pct": part_cap,
         }
         rapport["chiffrage_officiel"] = _chiffrage_officiel(
             rapport, zoho, dry_run, taux_refi=taux_refi, vr_fix=vr_fix,
-            pct_convention=pct_conv, pct_frais=frais_dd,
+            pct_convention=pct_conv, pct_frais=frais_org,
+            pct_frais_refact=frais_refact,
             part_capital_pct=part_cap)
         return rapport
 
@@ -1480,10 +1527,10 @@ async def chiffrer(dry_run: bool, mode: str = "convention",
     workflow_description="Chiffrage TEST des affaires Carbon-Stop : taux 8 %, 60 loyers, "
                           "loyer mensuel, valeur residuelle, financeur Societe Generale, "
                           "valeurs picklist francaises. Mode officiel : chiffrage "
-                          "credit-bail officiel (D1-D7 : refinancement 4,5 %, VR fixe "
-                          "4 %, base Marge d'interets, convention 25 %, frais de "
-                          "dossier 1 %, capital engage holding 10 % + TRI capital "
-                          "engage).",
+                          "credit-bail officiel (D1-D7, D6 v2 : refinancement 4,5 %, "
+                          "VR fixe 4 %, base Marge d'interets, convention 25 %, "
+                          "frais de dossier organisme 0,5 % refactures au client "
+                          "1 %, capital engage holding 10 % + TRI capital engage).",
 )
 class ChiffrageCarbonStopWorkflow:
     @workflows.workflow.entrypoint
@@ -1492,5 +1539,6 @@ class ChiffrageCarbonStopWorkflow:
                               taux_refi=input.taux_refinancement,
                               vr_fix=input.vr_fix,
                               pct_conv=input.pct_convention,
-                              frais_dd=input.pct_frais_dossier,
+                              frais_org=input.pct_frais_organisme,
+                              frais_refact=input.pct_frais_refactures,
                               part_cap=input.part_capital_engage_pct)
