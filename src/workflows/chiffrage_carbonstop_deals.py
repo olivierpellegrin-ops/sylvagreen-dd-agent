@@ -19,6 +19,21 @@ Formule valeur residuelle (retenue le 07/12/2026, vie utile) :
   Pratique marche credit-bail (cefin.fr) : option d'achat materiel industriel
   5-7 ans = 1 a 6 % du prix HT ; la formule vie utile est un chiffrage de TEST.
 
+Passe « convention holding » (mode="convention", 07/12/2026) :
+  - Montant_Total_payer = somme des loyers du bail (loyer mensuel x duree,
+    VR non incluse : l'option d'achat se paie en sus au terme).
+  - Base_de_r_mun_ration = « Loyers » (choix acté par Olivier).
+  - convention_holding = 10 % : « Commission gérant sur loyers » du modele
+    financier de la holding (sylvagreen-capital-simulation-10-ans-avec-
+    credit-bail-v2.xlsx, onglet Hypothèses : 10 % des loyers encaisses).
+  - Apport_du_Client = 20 % du montant a financer (TEST).
+  - Amount (« Montant ») = commission SylvaGreen Management =
+    10 % x Montant_Total_payer (base Loyers).
+  Champs lus sur la fiche (loyer, montant, duree) : jamais recalcules,
+  la passe derive tout des valeurs deja stockees et verifiees.
+
+mode : "convention" (defaut) = passe convention holding seule ;
+        "complet" = pipeline d'origine (picklists + chiffrage + retrait).
 dry_run=True : lecture seule, rien n'est ecrit.
 """
 
@@ -68,6 +83,27 @@ NOTE_CHIFFRAGE = (
 )
 MARQUEUR_NOTE = NOTE_CHIFFRAGE[:30]
 
+# --- Passe convention holding (07/12/2026) ---
+PCT_CONVENTION = 10.0   # % commission SylvaGreen Management sur les loyers
+PART_APPORT = 0.20       # apport client = 20 % du montant à financer (TEST)
+BASE_REMU = "Loyers"     # valeur picklist « Base de rémunération »
+NOTE_CONVENTION = (
+    "[07/12/2026] Convention holding (TEST) : rémunération SylvaGreen "
+    "Management = 10 % des loyers encaissés sur la durée du bail "
+    "(base de rémunération : Loyers ; modèle financier holding, "
+    "« Commission gérant sur loyers »). Montant total à payer = somme des "
+    "60 loyers (valeur résiduelle non incluse, option d'achat en sus). "
+    "Apport client (test) = 20 % du montant à financer. "
+    "Montant = commission = 10 % du montant total à payer."
+)
+MARQUEUR_NOTE_CONVENTION = NOTE_CONVENTION[:30]
+
+CHAMPS_CONVENTION = (
+    "Deal_Name,Tag,Pipeline,Stage,Montant_financer,Dur_e_des_loyers,"
+    "Loyer_mensuel_propos,Amount,Montant_Total_payer,Base_de_r_mun_ration,"
+    "convention_holding,Apport_du_Client,Description"
+)
+
 MOTS_CREUX = {"scierie", "scieries", "ets", "et", "fils", "freres", "sas", "sasu",
               "sa", "sarl", "groupe", "vosges", "jurassienne"}
 
@@ -89,6 +125,7 @@ def _tokens(nom: str) -> set:
 
 class ChiffrageInput(BaseModel):
     dry_run: bool = True
+    mode: str = "convention"  # "convention" (passe holding seule) ou "complet"
 
 
 class Zoho:
@@ -578,12 +615,136 @@ def _supprimer_valeurs_layouts(rapport: dict, zoho: Zoho, dry_run: bool) -> dict
     return out
 
 
+def _iterer_deals_champs(zoho: Zoho, champs: str):
+    """Itérateur paginé sur tous les Deals avec les champs demandés."""
+    params = {"fields": champs, "per_page": 200, "page": 1}
+    for _ in range(15):
+        r = zoho.req("GET", "/Deals", params=params)
+        if r.status_code == 204:
+            return
+        if r.status_code != 200:
+            return
+        body = r.json()
+        for d in body.get("data", []):
+            yield d
+        info = body.get("info", {})
+        if not info.get("more_records"):
+            return
+        token = info.get("next_page_token") or info.get("page_token")
+        if token:
+            params = {"fields": champs, "per_page": 200, "page_token": token}
+        elif params.get("page"):
+            params["page"] = params["page"] + 1
+        else:
+            return
+
+
+def _convention_holding(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
+    """Passe convention holding sur les affaires balisées : dérive tout des
+    valeurs stockées (loyer, montant, durée), écrit Montant_Total_payer,
+    Base_de_r_mun_ration, convention_holding, Apport_du_Client et Amount
+    (= commission), puis vérifie l'ensemble en relecture."""
+    out = {"affaires": [], "nb": 0, "nb_chiffrees": 0, "nb_deja_conformes": 0}
+    for d in _iterer_deals_champs(zoho, CHAMPS_CONVENTION):
+        if not _a_la_balise(d):
+            continue
+        out["nb"] += 1
+        nom = d.get("Deal_Name")
+        a = {"deal": nom, "id": d.get("id"), "action": "", "verification": None}
+        out["affaires"].append(a)
+        if d.get("Pipeline") != PIPELINE:
+            a["action"] = f"pipeline inattendu : {d.get('Pipeline')}"
+            rapport["avertissements"].append(f"{nom} : pipeline {d.get('Pipeline')}")
+            continue
+        loyer_brut = d.get("Loyer_mensuel_propos")
+        montant_brut = d.get("Montant_financer")
+        duree_brut = d.get("Dur_e_des_loyers")
+        if loyer_brut is None or montant_brut is None or duree_brut is None:
+            a["action"] = "chiffrage de base absent (loyer/montant/durée)"
+            rapport["avertissements"].append(f"{nom} : chiffrage de base absent")
+            continue
+        loyer = float(loyer_brut)
+        montant = float(montant_brut)
+        duree = int(float(duree_brut))
+        total = round(loyer * duree, 2)
+        commission = round(total * PCT_CONVENTION / 100.0, 2)
+        apport = round(montant * PART_APPORT, 2)
+        cible = {
+            "Montant_Total_payer": total,
+            "Base_de_r_mun_ration": BASE_REMU,
+            "convention_holding": PCT_CONVENTION,
+            "Apport_du_Client": apport,
+            "Amount": commission,
+        }
+        a.update({"montant_total_a_payer": total, "commission": commission,
+                  "apport_client": apport, "loyer_mensuel": loyer,
+                  "montant_financer": montant, "duree": duree})
+        divergents = {k: v for k, v in cible.items() if not _egal(d.get(k), v)}
+        desc = str(d.get("Description") or "")
+        note_presente = MARQUEUR_NOTE_CONVENTION in desc
+        if not divergents and note_presente:
+            a["action"] = "deja conforme"
+            out["nb_deja_conformes"] += 1
+            if dry_run:
+                continue
+        else:
+            a["action"] = "mise a jour prevue : " + ",".join(
+                list(divergents) + ([] if note_presente else ["Description(note)"]))
+            if dry_run:
+                continue
+        payload = {"id": d["id"]}
+        payload.update(cible)
+        if not note_presente:
+            payload["Description"] = (desc + ("\n\n" if desc else "") + NOTE_CONVENTION).strip()
+        r = zoho.req("PUT", "/Deals", json={"data": [payload]})
+        if r.status_code == 200:
+            corps = r.json().get("data", [{}])[0]
+            if corps.get("code") == "SUCCESS":
+                a["action"] = "convention posee"
+                out["nb_chiffrees"] += 1
+            else:
+                a["action"] = f"refuse : {corps}"
+                rapport["avertissements"].append(f"{nom} : refus PUT {corps}")
+                continue
+        else:
+            a["action"] = f"HTTP {r.status_code} : {r.text[:200]}"
+            rapport["avertissements"].append(f"{nom} : HTTP {r.status_code}")
+            continue
+        # verification complete en relecture
+        fr = zoho.req("GET", f"/Deals/{d['id']}", params={"fields": CHAMPS_CONVENTION})
+        if fr.status_code != 200:
+            a["action"] += f" ; relecture HTTP {fr.status_code}"
+            rapport["avertissements"].append(f"{nom} : relecture HTTP {fr.status_code}")
+            continue
+        fiche = fr.json().get("data", [{}])[0]
+        ecarts = [k for k, v in cible.items() if not _egal(fiche.get(k), v)]
+        if MARQUEUR_NOTE_CONVENTION not in str(fiche.get("Description") or ""):
+            ecarts.append("note convention")
+        if fiche.get("Pipeline") != PIPELINE:
+            ecarts.append("pipeline")
+        if not _a_la_balise(fiche):
+            ecarts.append("balise")
+        a["verification"] = {
+            "etape": fiche.get("Stage"),
+            "montant_total_a_payer": fiche.get("Montant_Total_payer"),
+            "base": fiche.get("Base_de_r_mun_ration"),
+            "pct_convention": fiche.get("convention_holding"),
+            "apport_client": fiche.get("Apport_du_Client"),
+            "amount_commission": fiche.get("Amount"),
+            "ecarts": ecarts,
+        }
+        if ecarts:
+            rapport["avertissements"].append(f"{nom} non conforme : {ecarts}")
+    return out
+
+
 @workflows.activity()
-async def chiffrer(dry_run: bool) -> dict:
+async def chiffrer(dry_run: bool, mode: str = "convention") -> dict:
     data = json.loads((Path(__file__).parent / "carbonstop_deals.json").read_text(encoding="utf-8"))
     zoho = Zoho()
     rapport = {
         "dry_run": dry_run,
+        "mode": mode,
         "date": str(date.today()),
         "formule_vr": {"part": PART_VR, "vie_restante_ans": VIE_RESTANTE_ANS,
                         "vie_totale_ans": VIE_TOTALE_ANS},
@@ -597,6 +758,10 @@ async def chiffrer(dry_run: bool) -> dict:
         "nb_affaires": 0,
         "resultats": [],
     }
+
+    if mode == "convention":
+        rapport["convention_holding"] = _convention_holding(rapport, zoho, dry_run)
+        return rapport
 
     structures = _structures_settings(rapport, zoho)
     rapport["structures_brutes"] = {k: _resume_struct(v) for k, v in structures.items()}
@@ -756,4 +921,4 @@ async def chiffrer(dry_run: bool) -> dict:
 class ChiffrageCarbonStopWorkflow:
     @workflows.workflow.entrypoint
     async def run(self, input: ChiffrageInput) -> dict:
-        return await chiffrer(dry_run=input.dry_run)
+        return await chiffrer(dry_run=input.dry_run, mode=input.mode)
