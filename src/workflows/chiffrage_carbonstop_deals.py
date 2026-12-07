@@ -35,8 +35,28 @@ Passe « convention holding » (mode="convention", 07/12/2026, rév. gains) :
   Champs lus sur la fiche (loyer, montant, duree) : jamais recalcules,
   la passe derive tout des valeurs deja stockees et verifiees.
 
+Passe « chiffrage officiel credit-bail » (mode="officiel", 08/12/2026, D1-D4) :
+  - D1 : Taux_de_refinancement = 4,5 %/an (TEST, milieu de la fourchette 4-5 %).
+  - D2 : VR_fix = 4 % du montant a financer (option d'achat marche) ; le loyer
+    mensuel devient l'annuite OFFICIELLE sur (montant - VR actualisee), la VR
+    se paie en sus au terme ; Montant_Total_payer = loyers cumules + VR.
+  - D3 : Base_de_r_mun_ration = « Marge d'interets » (valeur ajoutee au layout
+    au besoin) ; la commission se prend sur la MARGE D'INTERETS (loyers client
+    - loyers organisme), pas sur les gains bruts.
+  - D4 : convention_holding = 25 % de la marge d'interets (~0,5 %/an du finance).
+  - Champs ecrits : Taux_de_refinancement, VR_fix, Loyer_mensuel_propos,
+    Loyers_mensuels_de_r_f_rence (= loyer organisme), Valeur_r_siduelle,
+    Montant_Total_payer, Marge_d_int_r_ts (marge en % du montant finance),
+    TRI_annuel, Revenu_financier_ann_e_1, Base_de_r_mun_ration,
+    convention_holding, Amount (= commission), note datee.
+  - Loyers_intercalaires / Frais_de_dossier : crees mais volontairement non
+    remplis (pas de donnees TEST) ; Marge_de_taux : champ formula Zoho,
+    calcule par le CRM, jamais ecrit.
+  - Remplace les anciennes notes (chiffrage TEST 75 % + convention base gains).
+
 mode : "convention" (defaut) = passe convention holding seule ;
-        "complet" = pipeline d'origine (picklists + chiffrage + retrait).
+        "complet" = pipeline d'origine (picklists + chiffrage + retrait) ;
+        "officiel" = chiffrage officiel credit-bail (decisions D1-D4).
 dry_run=True : lecture seule, rien n'est ecrit.
 """
 
@@ -121,6 +141,36 @@ CHAMPS_CONVENTION = (
     "convention_holding,Apport_du_Client,Description"
 )
 
+# --- Passe chiffrage officiel credit-bail (08/12/2026, decisions D1 a D4) ---
+TAUX_REFINANCEMENT_TEST = 4.5   # D1 : cout des fonds TEST (fourchette 4-5 %)
+PCT_VR_OFFICIEL = 4.0           # D2 : % VR fixe (option d'achat marche)
+PCT_CONVENTION_OFFICIELLE = 25.0  # D4 : 25 % de la marge d'interets
+BASE_REMU_OFFICIELLE = "Marge d'intérêts"
+
+NOTE_OFFICIELLE = (
+    "[08/12/2026] Chiffrage officiel crédit-bail (décisions D1-D4 du 08/12) : "
+    "loyer mensuel = annuité sur (montant à financer - valeur résiduelle "
+    "actualisée) au taux nominal 8 %/an ; valeur résiduelle = 4 % du montant "
+    "à financer (option d'achat, payée en sus au terme) ; montant total à "
+    "payer = loyers cumulés + valeur résiduelle. Taux de refinancement "
+    "organisme (test) : 4,5 %/an ; loyers mensuels de référence = annuité au "
+    "taux de refinancement. Marge d'intérêts (champ %) = marge de taux "
+    "cumulée (loyers client moins loyers organisme) en % du montant à "
+    "financer ; commission SylvaGreen Management = 25 % de la marge "
+    "d'intérêts (base de rémunération : Marge d'intérêts). TRI annuel = "
+    "marge d'intérêts / montant à financer / durée en années ; revenu "
+    "financier année 1 = intérêts du contrat sur les 12 premiers loyers."
+)
+MARQUEUR_NOTE_OFFICIELLE = "Chiffrage officiel crédit-bail"
+
+CHAMPS_OFFICIEL = (
+    "Deal_Name,Tag,Pipeline,Stage,Montant_financer,Dur_e_des_loyers,"
+    "Taux_nominal_accord,Taux_de_refinancement,VR_fix,Loyer_mensuel_propos,"
+    "Loyers_mensuels_de_r_f_rence,Valeur_r_siduelle,Marge_d_int_r_ts,"
+    "TRI_annuel,Revenu_financier_ann_e_1,Montant_Total_payer,"
+    "Base_de_r_mun_ration,convention_holding,Amount,Description"
+)
+
 MOTS_CREUX = {"scierie", "scieries", "ets", "et", "fils", "freres", "sas", "sasu",
               "sa", "sarl", "groupe", "vosges", "jurassienne"}
 
@@ -142,7 +192,10 @@ def _tokens(nom: str) -> set:
 
 class ChiffrageInput(BaseModel):
     dry_run: bool = True
-    mode: str = "convention"  # "convention" (passe holding seule) ou "complet"
+    mode: str = "convention"  # "convention", "complet" ou "officiel"
+    taux_refinancement: float = TAUX_REFINANCEMENT_TEST
+    vr_fix: float = PCT_VR_OFFICIEL
+    pct_convention: float = PCT_CONVENTION_OFFICIELLE
 
 
 class Zoho:
@@ -257,6 +310,60 @@ def _a_la_balise(deal: dict) -> bool:
 def _loyer_mensuel(montant: float, taux_pct: float, mois: int) -> float:
     tm = taux_pct / 100.0 / 12.0
     return round(montant * tm / (1.0 - (1.0 + tm) ** (-mois)), 2)
+
+
+def _loyer_credit_bail(montant: float, vr: float, taux_pct: float, mois: int) -> float:
+    """Annuite OFFICIELLE du credit-bail : le loyer amortit le montant moins
+    la VR actualisee au taux demande (la VR se paie en sus au terme).
+    Formule : L = (P - VR/(1+t/12)^n) x (t/12) / (1 - (1+t/12)^-n)."""
+    tm = taux_pct / 100.0 / 12.0
+    base = montant - vr / (1.0 + tm) ** mois
+    return round(base * tm / (1.0 - (1.0 + tm) ** (-mois)), 2)
+
+
+def _base_amortissable(montant: float, vr: float, taux_pct: float, mois: int) -> float:
+    tm = taux_pct / 100.0 / 12.0
+    return round(montant - vr / (1.0 + tm) ** mois, 2)
+
+
+def _interets_annee_1(base: float, loyer: float, taux_pct: float) -> float:
+    """Interets (revenu financier) de la 1re annee du contrat : encours x
+    taux/12, modele officiel de l'echeancier d'amortissement."""
+    tm = taux_pct / 100.0 / 12.0
+    encours, total = float(base), 0.0
+    for _ in range(12):
+        interet = encours * tm
+        total += interet
+        encours -= (loyer - interet)
+    return round(total, 2)
+
+
+def _calculs_officiels(montant: float, duree: int, taux_client: float,
+                       taux_refi: float, vr_fix_pct: float,
+                       pct_convention: float) -> dict:
+    """Derive TOUT le chiffrage officiel credit-bail des parametres D1-D4."""
+    vr = round(montant * vr_fix_pct / 100.0, 2)
+    loyer_client = _loyer_credit_bail(montant, vr, taux_client, duree)
+    loyer_org = _loyer_credit_bail(montant, vr, taux_refi, duree)
+    base_client = _base_amortissable(montant, vr, taux_client, duree)
+    total_loyers = round(loyer_client * duree, 2)
+    total_payer = round(total_loyers + vr, 2)
+    marge = round((loyer_client - loyer_org) * duree, 2)
+    commission = round(marge * pct_convention / 100.0, 2)
+    ans = duree / 12.0
+    return {
+        "vr": vr,
+        "loyer_client": loyer_client,
+        "loyer_org": loyer_org,
+        "base_amortissable": base_client,
+        "total_loyers": total_loyers,
+        "montant_total_payer": total_payer,
+        "marge_interets": marge,
+        "marge_interets_pct": round(marge / montant * 100.0, 2),
+        "commission": commission,
+        "tri_annuel_pct": round(marge / montant / ans * 100.0, 2),
+        "revenu_financier_an1": _interets_annee_1(base_client, loyer_client, taux_client),
+    }
 
 
 def _structures_settings(rapport: dict, zoho: Zoho) -> dict:
@@ -744,6 +851,224 @@ def _ajouter_valeur_base_remu(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
     return res
 
 
+def _assurer_valeur_picklist(rapport: dict, zoho: Zoho, api_name: str,
+                             valeur: str, dry_run: bool) -> dict:
+    """Assure la presence d'une valeur dans la picklist d'un champ
+    personnalisé du layout Refinancement. Piège du 07/12 : le PATCH
+    settings/fields répond SUCCESS mais n'attache PAS la valeur au layout.
+    Méthode fiable = PATCH settings/layouts/{id} en persistant les valeurs
+    existantes + la nouvelle (recette layout v8)."""
+    res = {"champ": api_name, "valeur": valeur, "deja_presente": False,
+           "ajoutee": False, "http": None, "reponse": None, "erreur": None,
+           "layouts": []}
+    r = zoho.req("GET", "/settings/fields", params={"module": "Deals"})
+    if r.status_code != 200:
+        res["erreur"] = f"GET settings/fields -> HTTP {r.status_code}"
+        return res
+    f = next((f for f in r.json().get("fields", [])
+              if f.get("api_name") == api_name), None)
+    if not f:
+        res["erreur"] = f"champ {api_name} introuvable"
+        return res
+    field_id = f.get("id")
+    res["field_id"] = field_id
+    rl = zoho.req("GET", "/settings/layouts", params={"module": "Deals"})
+    if rl.status_code != 200:
+        res["erreur"] = f"GET layouts -> HTTP {rl.status_code}"
+        return res
+    for lay in rl.json().get("layouts", []):
+        lid = lay.get("id")
+        detail = _detail_layout(zoho, lid)
+        for sec in (detail.get("sections") or []):
+            fl = next((x for x in (sec.get("fields") or [])
+                       if x.get("api_name") == api_name
+                       or x.get("id") == field_id), None)
+            if fl is None:
+                continue
+            vals = [v for v in (fl.get("pick_list_values") or []) if v.get("id")]
+            entry = {"layout": detail.get("name") or lay.get("name"),
+                     "layout_id": lid, "section_id": sec.get("id"),
+                     "field_id": fl.get("id") or field_id,
+                     "valeurs_avant": sorted(str(v.get("actual_value")) for v in vals)}
+            res["layouts"].append(entry)
+            if valeur in {str(v.get("actual_value")) for v in vals}:
+                entry["deja_presente"] = True
+                res["deja_presente"] = True
+                break
+            if dry_run:
+                entry["ajout_prevu"] = True
+                break
+            persistes = [{"id": v["id"],
+                          "display_value": v.get("display_value") or v.get("actual_value")}
+                         for v in vals]
+            persistes.append({"actual_value": valeur, "display_value": valeur})
+            corps = {"layouts": [{"id": lid, "sections": [{
+                "id": sec.get("id"),
+                "fields": [{"id": fl.get("id") or field_id,
+                            "pick_list_values": persistes}]}]}]}
+            pr = zoho.req("PATCH", f"/settings/layouts/{lid}",
+                          params={"module": "Deals"}, json=corps)
+            entry["http"] = pr.status_code
+            try:
+                entry["reponse"] = pr.json()
+            except Exception:
+                entry["reponse"] = pr.text[:300]
+            apres = _detail_layout(zoho, lid)
+            ok = False
+            for sec2 in (apres.get("sections") or []):
+                for fl2 in (sec2.get("fields") or []):
+                    if fl2.get("api_name") == api_name or fl2.get("id") == field_id:
+                        actuels = {str(v.get("actual_value"))
+                                   for v in (fl2.get("pick_list_values") or [])}
+                        entry["valeurs_apres"] = sorted(actuels)
+                        ok = valeur in actuels
+            entry["ajoutee"] = ok
+            if ok:
+                res["ajoutee"] = True
+            else:
+                res["erreur"] = f"{valeur} absente du layout en relecture"
+            break
+    if not res["layouts"]:
+        res["erreur"] = (res["erreur"] or "") + " champ absent de tous les layouts"
+    return res
+
+
+def _chiffrage_officiel(rapport: dict, zoho: Zoho, dry_run: bool,
+                        taux_refi: float, vr_fix: float,
+                        pct_convention: float) -> dict:
+    """Passe chiffrage officiel credit-bail (decisions D1-D4) sur les
+    affaires balisées : loyer = annuité sur (montant - VR actualisée),
+    VR = % VR fixé du montant, loyers de référence organisme au taux de
+    refinancement, marge d'intérêts, commission = pct x marge, TRI annuel,
+    revenu financier année 1, montant total à payer = loyers + VR ;
+    remplace les anciennes notes, vérifie TOUT en relecture."""
+    out = {"affaires": [], "nb": 0, "nb_chiffrees": 0, "nb_deja_conformes": 0,
+           "parametres": {"taux_refinancement": taux_refi,
+                          "vr_fix_pct": vr_fix,
+                          "pct_convention": pct_convention},
+           "picklist_marge": _assurer_valeur_picklist(
+               rapport, zoho, "Base_de_r_mun_ration", BASE_REMU_OFFICIELLE, dry_run),
+           "champ_marge_de_taux": None}
+    # lecture informative du champ formula Marge_de_taux (formule d'Olivier)
+    rf = zoho.req("GET", "/settings/fields", params={"module": "Deals"})
+    if rf.status_code == 200:
+        fm = next((f for f in rf.json().get("fields", [])
+                   if f.get("api_name") == "Marge_de_taux"), None)
+        if fm:
+            out["champ_marge_de_taux"] = _resume_struct(
+                _detail_champ(rapport, zoho, fm.get("id")))
+    for d in _iterer_deals_champs(zoho, CHAMPS_OFFICIEL):
+        if not _a_la_balise(d):
+            continue
+        out["nb"] += 1
+        nom = d.get("Deal_Name")
+        a = {"deal": nom, "id": d.get("id"), "action": "", "verification": None}
+        out["affaires"].append(a)
+        if d.get("Pipeline") != PIPELINE:
+            a["action"] = f"pipeline inattendu : {d.get('Pipeline')}"
+            rapport["avertissements"].append(f"{nom} : pipeline {d.get('Pipeline')}")
+            continue
+        montant_brut = d.get("Montant_financer")
+        duree_brut = d.get("Dur_e_des_loyers")
+        taux_brut = d.get("Taux_nominal_accord")
+        if montant_brut is None or duree_brut is None or taux_brut is None:
+            a["action"] = "chiffrage de base absent (montant/durée/taux)"
+            rapport["avertissements"].append(f"{nom} : chiffrage de base absent")
+            continue
+        montant = float(montant_brut)
+        duree = int(float(duree_brut))
+        taux_client = float(taux_brut)
+        c = _calculs_officiels(montant, duree, taux_client,
+                               taux_refi, vr_fix, pct_convention)
+        cible = {
+            "Taux_de_refinancement": taux_refi,
+            "VR_fix": vr_fix,
+            "Loyer_mensuel_propos": c["loyer_client"],
+            "Loyers_mensuels_de_r_f_rence": c["loyer_org"],
+            "Valeur_r_siduelle": c["vr"],
+            "Montant_Total_payer": c["montant_total_payer"],
+            "Marge_d_int_r_ts": c["marge_interets_pct"],
+            "TRI_annuel": c["tri_annuel_pct"],
+            "Revenu_financier_ann_e_1": c["revenu_financier_an1"],
+            "Base_de_r_mun_ration": BASE_REMU_OFFICIELLE,
+            "convention_holding": pct_convention,
+            "Amount": c["commission"],
+        }
+        a.update({"montant_financer": montant, "duree": duree,
+                  "taux_client": taux_client,
+                  **{k: v for k, v in c.items()}})
+        divergents = {k: v for k, v in cible.items() if not _egal(d.get(k), v)}
+        desc = str(d.get("Description") or "")
+        note_presente = MARQUEUR_NOTE_OFFICIELLE in desc
+        if not divergents and note_presente:
+            a["action"] = "deja conforme"
+            out["nb_deja_conformes"] += 1
+            if dry_run:
+                continue
+        else:
+            a["action"] = "mise a jour prevue : " + ",".join(
+                list(divergents) + ([] if note_presente else ["Description(note)"]))
+            if dry_run:
+                continue
+        payload = {"id": d["id"]}
+        payload.update(cible)
+        if not note_presente:
+            desc_nettoyee = (desc
+                             .replace(NOTE_CHIFFRAGE, "")
+                             .replace(NOTE_CONVENTION_ANCIENNE, "")
+                             .replace(NOTE_CONVENTION, "")).strip()
+            payload["Description"] = (
+                desc_nettoyee + ("\n\n" if desc_nettoyee else "")
+                + NOTE_OFFICIELLE).strip()
+        r = zoho.req("PUT", "/Deals", json={"data": [payload]})
+        if r.status_code == 200:
+            corps = r.json().get("data", [{}])[0]
+            if corps.get("code") == "SUCCESS":
+                a["action"] = "chiffrage officiel pose"
+                out["nb_chiffrees"] += 1
+            else:
+                a["action"] = f"refuse : {corps}"
+                rapport["avertissements"].append(f"{nom} : refus PUT {corps}")
+                continue
+        else:
+            a["action"] = f"HTTP {r.status_code} : {r.text[:200]}"
+            rapport["avertissements"].append(f"{nom} : HTTP {r.status_code}")
+            continue
+        fr = zoho.req("GET", f"/Deals/{d['id']}", params={"fields": CHAMPS_OFFICIEL})
+        if fr.status_code != 200:
+            a["action"] += f" ; relecture HTTP {fr.status_code}"
+            rapport["avertissements"].append(f"{nom} : relecture HTTP {fr.status_code}")
+            continue
+        fiche = fr.json().get("data", [{}])[0]
+        ecarts = [k for k, v in cible.items() if not _egal(fiche.get(k), v)]
+        if MARQUEUR_NOTE_OFFICIELLE not in str(fiche.get("Description") or ""):
+            ecarts.append("note chiffrage officiel")
+        if fiche.get("Pipeline") != PIPELINE:
+            ecarts.append("pipeline")
+        if not _a_la_balise(fiche):
+            ecarts.append("balise")
+        a["verification"] = {
+            "etape": fiche.get("Stage"),
+            "taux_refinancement": fiche.get("Taux_de_refinancement"),
+            "vr_fix": fiche.get("VR_fix"),
+            "loyer_client": fiche.get("Loyer_mensuel_propos"),
+            "loyer_reference": fiche.get("Loyers_mensuels_de_r_f_rence"),
+            "valeur_residuelle": fiche.get("Valeur_r_siduelle"),
+            "montant_total_a_payer": fiche.get("Montant_Total_payer"),
+            "marge_interets_pct": fiche.get("Marge_d_int_r_ts"),
+            "tri_annuel": fiche.get("TRI_annuel"),
+            "revenu_financier_an1": fiche.get("Revenu_financier_ann_e_1"),
+            "base": fiche.get("Base_de_r_mun_ration"),
+            "pct_convention": fiche.get("convention_holding"),
+            "amount_commission": fiche.get("Amount"),
+            "marge_interets_attendue": c["marge_interets"],
+            "ecarts": ecarts,
+        }
+        if ecarts:
+            rapport["avertissements"].append(f"{nom} non conforme : {ecarts}")
+    return out
+
+
 def _convention_holding(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
     """Passe convention holding sur les affaires balisées : dérive tout des
     valeurs stockées (loyer, montant, durée), écrit Montant_Total_payer,
@@ -853,7 +1178,10 @@ def _convention_holding(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
 
 
 @workflows.activity()
-async def chiffrer(dry_run: bool, mode: str = "convention") -> dict:
+async def chiffrer(dry_run: bool, mode: str = "convention",
+                   taux_refi: float = TAUX_REFINANCEMENT_TEST,
+                   vr_fix: float = PCT_VR_OFFICIEL,
+                   pct_conv: float = PCT_CONVENTION_OFFICIELLE) -> dict:
     data = json.loads((Path(__file__).parent / "carbonstop_deals.json").read_text(encoding="utf-8"))
     zoho = Zoho()
     rapport = {
@@ -875,6 +1203,18 @@ async def chiffrer(dry_run: bool, mode: str = "convention") -> dict:
 
     if mode == "convention":
         rapport["convention_holding"] = _convention_holding(rapport, zoho, dry_run)
+        return rapport
+
+    if mode == "officiel":
+        rapport["decisions"] = {
+            "D1_taux_refinancement": taux_refi,
+            "D2_pct_vr": vr_fix,
+            "D3_base": BASE_REMU_OFFICIELLE,
+            "D4_pct_convention": pct_conv,
+        }
+        rapport["chiffrage_officiel"] = _chiffrage_officiel(
+            rapport, zoho, dry_run, taux_refi=taux_refi, vr_fix=vr_fix,
+            pct_convention=pct_conv)
         return rapport
 
     structures = _structures_settings(rapport, zoho)
@@ -1029,10 +1369,15 @@ async def chiffrer(dry_run: bool, mode: str = "convention") -> dict:
     name="chiffrage-carbonstop-deals",
     workflow_display_name="Chiffrage affaires Carbon Stop",
     workflow_description="Chiffrage TEST des affaires Carbon-Stop : taux 8 %, 60 loyers, "
-                          "loyer mensuel, valeur residuelle (formule vie utile 15/20 ans), "
-                          "financeur Societe Generale, valeurs picklist francaises.",
+                          "loyer mensuel, valeur residuelle, financeur Societe Generale, "
+                          "valeurs picklist francaises. Mode officiel : chiffrage "
+                          "credit-bail officiel (D1-D4 : refinancement 4,5 %, VR fixe "
+                          "4 %, base Marge d'interets, convention 25 %).",
 )
 class ChiffrageCarbonStopWorkflow:
     @workflows.workflow.entrypoint
     async def run(self, input: ChiffrageInput) -> dict:
-        return await chiffrer(dry_run=input.dry_run, mode=input.mode)
+        return await chiffrer(dry_run=input.dry_run, mode=input.mode,
+                              taux_refi=input.taux_refinancement,
+                              vr_fix=input.vr_fix,
+                              pct_conv=input.pct_convention)
