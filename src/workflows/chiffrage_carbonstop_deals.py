@@ -228,9 +228,22 @@ def _structures_settings(rapport: dict, zoho: Zoho) -> dict:
                     f"GET settings/fields/{fid} -> HTTP {rid.status_code} : {rid.text[:300]}")
             else:
                 try:
-                    out[f["api_name"]] = rid.json()
+                    j = rid.json()
                 except Exception:
-                    out[f["api_name"]] = {"texte_brut": rid.text[:300]}
+                    j = {"texte_brut": rid.text[:300]}
+                # Zoho v8 encapsule parfois la structure ({"fields": [ {...} ]})
+                for nest in ("fields", "data"):
+                    if nest in j and isinstance(j, dict):
+                        inner = j[nest]
+                        if isinstance(inner, list) and inner and isinstance(inner[0], dict):
+                            inner = inner[0]
+                        if isinstance(inner, dict):
+                            j = inner
+                        break
+                out[f["api_name"]] = j
+                rapport["avertissements"].append(
+                    f"detail {f.get('api_name')}: id={j.get('id') if isinstance(j, dict) else None}, "
+                    f"cles={list(j)[:14] if isinstance(j, dict) else type(j).__name__}")
     return out
 
 
@@ -240,17 +253,17 @@ def _resume_struct(v) -> dict:
         return {"brut": str(v)[:200]}
     base = {k: v.get(k) for k in ("id", "field_label", "api_name", "data_type",
                                   "http", "texte", "texte_brut") if k in v}
-    if not any(k in v for k in ("id", "pick_list_values")):
-        base["cles"] = list(v)[:15]
-        for nest in ("data", "fields"):
-            if nest in v and isinstance(v[nest], dict):
-                base[f"{nest}_cles"] = list(v[nest])[:15]
     vals = v.get("pick_list_values")
     if isinstance(vals, list):
         base["pick_list_values"] = [
             {k: e.get(k) for k in ("id", "actual_value", "display_value",
                                    "sequence_number", "maps")}
             for e in vals if isinstance(e, dict)]
+    if "id" not in base and "pick_list_values" not in base:
+        try:
+            base["raw"] = json.dumps(v, ensure_ascii=False)[:1200]
+        except Exception:
+            base["cles"] = list(v)[:15]
     return base
 
 
