@@ -420,6 +420,8 @@ def _supprimer_valeurs_layouts(rapport: dict, zoho: Zoho, dry_run: bool) -> dict
             champs_sec = []
             for f in (sec.get("fields") or []):
                 api = f.get("api_name")
+                if api not in ids_champs and f.get("id") in ids_champs.values():
+                    api = next(k for k, v in ids_champs.items() if v == f.get("id"))
                 if api in ids_champs:
                     champs_sec.append({"id": f.get("id") or ids_champs[api],
                                        "pick_list_values": persistes[api]})
