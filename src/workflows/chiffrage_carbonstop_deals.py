@@ -311,7 +311,7 @@ def _construire_liste(struct: dict, ajouts: list, suppressions: list):
         item["display_value"] = v.get("display_value") or actual
         liste.append(item)
     for a in ajouts:
-        liste.append({"display_value": a})
+        liste.append({"actual_value": a, "display_value": a})
     return liste
 
 
