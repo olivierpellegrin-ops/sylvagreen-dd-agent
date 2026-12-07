@@ -1,13 +1,15 @@
 """Workflow regions-carbonstop-deals : renseigne la region du beneficiaire sur
 les affaires balisees « Carbon-Stop » du pipeline « Refinancement ».
 
-Source de la region : registre national via Pappers (region du siege du
-beneficiaire, SIREN lu sur le compte Zoho, champ SIRET, 9 chiffres) ; repli
-sur Billing_State du compte si le SIREN est absent ou si Pappers echoue.
+Source de la region : registre national via Pappers (le siege Pappers n'a PAS
+de champ region : la region est derivee du CODE POSTAL du siege, carte des
+departements ; le SIREN est lu sur le compte Zoho, champ SIRET, 9 chiffres).
+Replis dans l'ordre : Billing_State du compte, code postal du compte,
+recherche Pappers par nom (resultat unique uniquement, jamais de SIREN devine).
 
 Etapes (reel) :
 A. lit les Deals balises du pipeline Refinancement (avec compte lie),
-B. lit chaque compte beneficiaire (SIRET, Billing_State),
+B. lit chaque compte beneficiaire (SIRET, Billing_State, Billing_Code),
 C. Pappers : region du siege pour chaque SIREN (cache par SIREN),
 D. cree le champ « Region » (api_name R_gion, text) sur Deals si absent,
 E. ecrit la region sur chaque affaire + note datee idempotente,
@@ -43,6 +45,54 @@ NOTE_REGION = (
     "(siège social, registre national via Pappers) : {region}."
 )
 
+# Regions administratives (decoupage 2016) derivees du departement
+DEPARTEMENTS_REGION = {
+    "01": "Auvergne-Rhône-Alpes", "03": "Auvergne-Rhône-Alpes",
+    "07": "Auvergne-Rhône-Alpes", "15": "Auvergne-Rhône-Alpes",
+    "26": "Auvergne-Rhône-Alpes", "38": "Auvergne-Rhône-Alpes",
+    "42": "Auvergne-Rhône-Alpes", "43": "Auvergne-Rhône-Alpes",
+    "63": "Auvergne-Rhône-Alpes", "69": "Auvergne-Rhône-Alpes",
+    "73": "Auvergne-Rhône-Alpes", "74": "Auvergne-Rhône-Alpes",
+    "21": "Bourgogne-Franche-Comté", "25": "Bourgogne-Franche-Comté",
+    "39": "Bourgogne-Franche-Comté", "58": "Bourgogne-Franche-Comté",
+    "70": "Bourgogne-Franche-Comté", "71": "Bourgogne-Franche-Comté",
+    "89": "Bourgogne-Franche-Comté", "90": "Bourgogne-Franche-Comté",
+    "22": "Bretagne", "29": "Bretagne", "35": "Bretagne", "56": "Bretagne",
+    "18": "Centre-Val de Loire", "28": "Centre-Val de Loire",
+    "36": "Centre-Val de Loire", "37": "Centre-Val de Loire",
+    "41": "Centre-Val de Loire", "45": "Centre-Val de Loire",
+    "08": "Grand Est", "10": "Grand Est", "51": "Grand Est", "52": "Grand Est",
+    "54": "Grand Est", "55": "Grand Est", "57": "Grand Est", "67": "Grand Est",
+    "68": "Grand Est", "88": "Grand Est",
+    "02": "Hauts-de-France", "59": "Hauts-de-France", "60": "Hauts-de-France",
+    "62": "Hauts-de-France", "80": "Hauts-de-France",
+    "75": "Île-de-France", "77": "Île-de-France", "78": "Île-de-France",
+    "91": "Île-de-France", "92": "Île-de-France", "93": "Île-de-France",
+    "94": "Île-de-France", "95": "Île-de-France",
+    "14": "Normandie", "27": "Normandie", "50": "Normandie",
+    "61": "Normandie", "76": "Normandie",
+    "16": "Nouvelle-Aquitaine", "17": "Nouvelle-Aquitaine",
+    "19": "Nouvelle-Aquitaine", "23": "Nouvelle-Aquitaine",
+    "24": "Nouvelle-Aquitaine", "33": "Nouvelle-Aquitaine",
+    "40": "Nouvelle-Aquitaine", "47": "Nouvelle-Aquitaine",
+    "64": "Nouvelle-Aquitaine", "79": "Nouvelle-Aquitaine",
+    "86": "Nouvelle-Aquitaine", "87": "Nouvelle-Aquitaine",
+    "09": "Occitanie", "11": "Occitanie", "12": "Occitanie", "30": "Occitanie",
+    "31": "Occitanie", "32": "Occitanie", "34": "Occitanie", "46": "Occitanie",
+    "48": "Occitanie", "65": "Occitanie", "66": "Occitanie", "81": "Occitanie",
+    "82": "Occitanie",
+    "44": "Pays de la Loire", "49": "Pays de la Loire",
+    "53": "Pays de la Loire", "72": "Pays de la Loire",
+    "85": "Pays de la Loire",
+    "04": "Provence-Alpes-Côte d'Azur", "05": "Provence-Alpes-Côte d'Azur",
+    "06": "Provence-Alpes-Côte d'Azur", "13": "Provence-Alpes-Côte d'Azur",
+    "83": "Provence-Alpes-Côte d'Azur", "84": "Provence-Alpes-Côte d'Azur",
+}
+OUTRE_MER = {
+    "971": "Guadeloupe", "972": "Martinique", "973": "Guyane",
+    "974": "La Réunion", "976": "Mayotte",
+}
+
 
 class RegionsInput(BaseModel):
     """dry_run=True : lecture seule (defaut). dry_run=False : ecrit les regions."""
@@ -57,6 +107,33 @@ def _norm(v) -> str:
 def _sans_accents(s: str) -> str:
     return "".join(
         ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch)
+    )
+
+
+def _region_depuis_cp(cp) -> str:
+    """Region administrative derivee du prefixe du code postal."""
+    cp = _norm(cp).replace(" ", "")
+    if len(cp) < 2 or not cp[:2].isdigit():
+        return ""
+    if cp[:3] in OUTRE_MER:
+        return OUTRE_MER[cp[:3]]
+    dep = cp[:2]
+    if dep == "20":
+        return "Corse"
+    return DEPARTEMENTS_REGION.get(dep, "")
+
+
+def _siren_depuis_siret(v) -> str:
+    s = _norm(v).replace(" ", "")
+    if len(s) == 14 and s.isdigit():
+        s = s[:9]
+    return s if s.isdigit() and len(s) == 9 else ""
+
+
+def _a_la_balise(d: dict) -> bool:
+    return any(
+        _norm((t or {}).get("name")).lower() == BALISE.lower()
+        for t in (d.get("Tag") or [])
     )
 
 
@@ -93,19 +170,12 @@ async def _region_par_nom(client, nom: str) -> dict:
         if len(mot) >= 4 and mot not in nom_p:
             continue
         siege = p.get("siege") or {}
-        region = _norm(siege.get("region"))
+        region = _region_depuis_cp(siege.get("code_postal"))
         if region:
             out["region"] = region
             out["denomination"] = _norm(p.get("nom_entreprise"))
             return out
     return out
-
-
-def _a_la_balise(d: dict) -> bool:
-    return any(
-        _norm((t or {}).get("name")).lower() == BALISE.lower()
-        for t in (d.get("Tag") or [])
-    )
 
 
 @workflows.activity()
@@ -172,7 +242,7 @@ async def remplir_regions(dry_run: bool) -> dict:
             )
             return rapport
 
-        # --- ETAPE B : comptes beneficiaires (SIRET = SIREN 9 chiffres, Billing_State) ---
+        # --- ETAPE B : comptes beneficiaires (SIRET, adresse, Billing_State) ---
         comptes: dict = {}
         for a in affaires:
             cid = a["compte_id"]
@@ -180,18 +250,21 @@ async def remplir_regions(dry_run: bool) -> dict:
                 continue
             r = await client.get(
                 f"{ZOHO_CRM}/Accounts/{cid}",
-                params={"fields": "Account_Name,SIRET,Billing_State"},
+                params={
+                    "fields": "Account_Name,SIRET,Billing_State,Billing_Code,Billing_City"
+                },
                 headers=headers,
             )
             if r.status_code != 200:
                 comptes[cid] = {"nom": a["compte"], "erreur": f"HTTP {r.status_code}"}
                 continue
             f = (r.json().get("data") or [{}])[0]
-            siren = _norm(f.get("SIRET")).replace(" ", "")
             comptes[cid] = {
                 "nom": _norm(f.get("Account_Name")) or a["compte"],
-                "siren": siren if siren.isdigit() and len(siren) == 9 else "",
+                "siren": _siren_depuis_siret(f.get("SIRET")),
                 "billing_state": _norm(f.get("Billing_State")),
+                "billing_code": _norm(f.get("Billing_Code")),
+                "billing_city": _norm(f.get("Billing_City")),
             }
 
         # --- ETAPE C : Pappers, region du siege (cache par SIREN) ---
@@ -210,26 +283,25 @@ async def remplir_regions(dry_run: bool) -> dict:
             if rp.status_code != 200:
                 regions_pappers[siren] = {"erreur": f"HTTP {rp.status_code}"}
                 continue
-            body = rp.json() or {}
-            if "siege_brut" not in rapport:
-                rapport["siege_brut"] = {
-                    "cles_reponse": list(body.keys())[:40],
-                    "siege": body.get("siege"),
-                }
-            siege = body.get("siege") or {}
-            regions_pappers[siren] = {"region": _norm(siege.get("region"))}
+            siege = (rp.json() or {}).get("siege") or {}
+            regions_pappers[siren] = {
+                "region": _region_depuis_cp(siege.get("code_postal")),
+                "cp": _norm(siege.get("code_postal")),
+                "ville": _norm(siege.get("ville")),
+            }
 
-        # region retenue par compte : Pappers d'abord, repli Billing_State
+        # region retenue par compte : Pappers d'abord, replis ensuite
         for c in comptes.values():
             rp = regions_pappers.get(c.get("siren") or "", {})
             if not c.get("siren"):
                 c["pappers"] = "sans SIREN sur le compte"
             elif rp.get("region"):
-                c["pappers"] = rp["region"]
+                c["pappers"] = f"{rp['region']} (CP {rp.get('cp')} {rp.get('ville')})"
             elif "erreur" in rp:
                 c["pappers"] = f"échec {rp['erreur']}"
             else:
-                c["pappers"] = "région vide"
+                c["pappers"] = "code postal du siège illisible"
+            region_cp_compte = _region_depuis_cp(c.get("billing_code"))
             if rp.get("region"):
                 c["region"] = rp["region"]
                 c["source_region"] = "Pappers (siège)"
@@ -240,6 +312,9 @@ async def remplir_regions(dry_run: bool) -> dict:
                     rapport["avertissements"].append(
                         f"{c.get('nom')} : Pappers {rp['erreur']}, repli Billing_State."
                     )
+            elif region_cp_compte:
+                c["region"] = region_cp_compte
+                c["source_region"] = "compte (code postal)"
             else:
                 rn = await _region_par_nom(client, c.get("nom") or "")
                 c["recherche_nom"] = {
@@ -254,7 +329,7 @@ async def remplir_regions(dry_run: bool) -> dict:
                     c["region"] = None
                     c["source_region"] = "inconnue"
                     rapport["avertissements"].append(
-                        f"{c.get('nom')} : ni SIREN exploitable ni Billing_State, région introuvable."
+                        f"{c.get('nom')} : ni SIREN ni adresse exploitable, région introuvable."
                     )
 
         for a in affaires:
@@ -274,6 +349,8 @@ async def remplir_regions(dry_run: bool) -> dict:
                         "nom",
                         "siren",
                         "billing_state",
+                        "billing_code",
+                        "billing_city",
                         "pappers",
                         "recherche_nom",
                         "region",
@@ -392,8 +469,9 @@ async def remplir_regions(dry_run: bool) -> dict:
     workflow_display_name="Régions affaires Carbon Stop",
     workflow_description=(
         "Renseigne la région du bénéficiaire sur les affaires balisées "
-        "Carbon-Stop (siège via Pappers, repli Billing_State du compte), "
-        "champ R_gion sur les Deals + note datée, vérification en relecture."
+        "Carbon-Stop (siège via Pappers, repli Billing_State puis code "
+        "postal du compte), champ R_gion sur les Deals + note datée, "
+        "vérification en relecture."
     ),
 )
 class RegionsCarbonStopWorkflow:
