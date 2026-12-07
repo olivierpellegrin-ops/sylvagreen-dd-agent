@@ -297,50 +297,169 @@ def _scan_valeurs(zoho: Zoho, rapport: dict) -> dict:
     return consos
 
 
-def _construire_liste(struct: dict, ajouts: list, suppressions: list):
-    """Liste complete des valeurs picklist : existantes (avec id) + ajouts - suppressions."""
-    valeurs = (struct or {}).get("pick_list_values") or []
-    liste = []
-    for v in valeurs:
-        actual = str(v.get("actual_value") or v.get("display_value") or "")
-        if actual in suppressions:
-            continue
-        item = {}
-        if v.get("id"):
-            item["id"] = v["id"]
-        item["display_value"] = v.get("display_value") or actual
-        liste.append(item)
-    for a in ajouts:
-        liste.append({"actual_value": a, "display_value": a})
-    return liste
+def _detail_champ(rapport: dict, zoho: Zoho, field_id: str) -> dict:
+    """Relit la structure complete d'un champ (reponse encapsulee sous fields/data)."""
+    r = zoho.req("GET", f"/settings/fields/{field_id}", params={"module": "Deals"})
+    if r.status_code != 200:
+        rapport["avertissements"].append(
+            f"GET settings/fields/{field_id} -> HTTP {r.status_code} : {r.text[:200]}")
+        return {}
+    j = r.json()
+    for nest in ("fields", "data"):
+        if isinstance(j, dict) and nest in j:
+            inner = j[nest]
+            if isinstance(inner, list) and inner and isinstance(inner[0], dict):
+                inner = inner[0]
+            if isinstance(inner, dict):
+                j = inner
+            break
+    return j if isinstance(j, dict) else {}
 
 
-def _maj_picklist(rapport: dict, zoho: Zoho, api_name: str, struct: dict,
-                  ajouts: list, suppressions: list, dry_run: bool) -> dict:
-    res = {"champ": api_name, "ajouts": ajouts, "suppressions": suppressions,
-           "http": None, "reponse": None, "etat_final": None, "erreur": None}
+def _ajouter_valeurs(rapport: dict, zoho: Zoho, api_name: str, struct: dict,
+                     ajouts: list, dry_run: bool) -> dict:
+    """PATCH settings/fields/{id} : ajoute des options (actual + display francais).
+
+    Contrat v8 (doc update-custom-fields) : corps {"fields":[{"pick_list_values":
+    [{"actual_value": ..., "display_value": ...}]}]}, methode PATCH uniquement.
+    """
+    res = {"champ": api_name, "ajoutes": [], "deja_presents": [], "http": None,
+           "reponse": None, "valeurs": None, "erreur": None}
     if not isinstance(struct, dict) or "id" not in struct:
         res["erreur"] = "structure introuvable (pas d'id de champ)"
         return res
-    if dry_run:
-        valeurs = (struct.get("pick_list_values") or [])
-        res["etat_final"] = [f"{v.get('actual_value')}|{v.get('display_value')}"
-                             for v in valeurs]
+    existants = {v.get("actual_value") for v in (struct.get("pick_list_values") or [])}
+    for a in ajouts:
+        (res["deja_presents"] if a in existants else res["ajoutes"]).append(a)
+    res["valeurs"] = [f"{v.get('actual_value')}|{v.get('display_value')}"
+                      for v in (struct.get("pick_list_values") or [])]
+    if dry_run or not res["ajoutes"]:
         return res
-    liste = _construire_liste(struct, ajouts, suppressions)
-    r = zoho.req("PUT", f"/settings/fields/{struct['id']}", params={"module": "Deals"},
-                 json={"field_label": struct.get("field_label"), "data_type": "picklist",
-                       "pick_list_values": liste})
+    corps = {"fields": [{"pick_list_values": [
+        {"actual_value": a, "display_value": a} for a in res["ajoutes"]]}]}
+    r = zoho.req("PATCH", f"/settings/fields/{struct['id']}",
+                 params={"module": "Deals"}, json=corps)
     res["http"] = r.status_code
     try:
         res["reponse"] = r.json()
     except Exception:
         res["reponse"] = r.text[:300]
-    verif = zoho.req("GET", f"/settings/fields/{struct['id']}", params={"module": "Deals"})
-    if verif.status_code == 200:
-        vals = verif.json().get("pick_list_values") or []
-        res["etat_final"] = [f"{v.get('actual_value')}|{v.get('display_value')}" for v in vals]
+    apres = _detail_champ(rapport, zoho, struct["id"])
+    res["valeurs"] = [f"{v.get('actual_value')}|{v.get('display_value')}"
+                      for v in (apres.get("pick_list_values") or [])]
+    actuels = {v.get("actual_value") for v in (apres.get("pick_list_values") or [])}
+    for a in res["ajoutes"]:
+        if a not in actuels:
+            res["erreur"] = f"{a} absente en relecture"
     return res
+
+
+def _ids_champs(zoho: Zoho) -> dict:
+    """ids des champs Type et Lead_Source (decouverte dynamique)."""
+    r = zoho.req("GET", "/settings/fields", params={"module": "Deals"})
+    ids = {}
+    if r.status_code == 200:
+        for f in r.json().get("fields", []):
+            if f.get("api_name") in ("Type", "Lead_Source"):
+                ids[f["api_name"]] = f.get("id")
+    return ids
+
+
+def _detail_layout(zoho: Zoho, lid: str) -> dict:
+    r = zoho.req("GET", f"/settings/layouts/{lid}", params={"module": "Deals"})
+    if r.status_code != 200:
+        return {}
+    j = r.json()
+    for nest in ("layouts", "data"):
+        if isinstance(j, dict) and nest in j:
+            inner = j[nest]
+            if isinstance(inner, list) and inner and isinstance(inner[0], dict):
+                inner = inner[0]
+            if isinstance(inner, dict):
+                j = inner
+            break
+    return j if isinstance(j, dict) else {}
+
+
+def _supprimer_valeurs_layouts(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
+    """Retire « New Business » et « Partner » des listes : PATCH settings/layouts/{id}
+    en ne persistant que les valeurs a garder (les autres passent en unused).
+    Contrat v8 (doc update-custom-layout, sample « mark picklist options as unused »).
+    """
+    out = {"layouts": [], "erreur": None}
+    a_exclure = {"Type": TYPE_EN, "Lead_Source": SOURCE_EN}
+    ids_champs = _ids_champs(zoho)
+    if set(ids_champs) != {"Type", "Lead_Source"}:
+        out["erreur"] = f"champs introuvables : {ids_champs}"
+        return out
+    persistes = {}
+    for api, fid in ids_champs.items():
+        det = _detail_champ(rapport, zoho, fid)
+        vals = det.get("pick_list_values") or []
+        out[f"{api}_valeurs_field_level"] = [
+            f"{v.get('actual_value')}|{v.get('display_value')}" for v in vals]
+        persistes[api] = [
+            {"id": v["id"], "display_value": v.get("display_value") or v.get("actual_value")}
+            for v in vals
+            if v.get("id") and str(v.get("actual_value") or "") != a_exclure[api]
+        ]
+    r = zoho.req("GET", "/settings/layouts", params={"module": "Deals"})
+    if r.status_code != 200:
+        out["erreur"] = f"GET layouts -> HTTP {r.status_code} : {r.text[:200]}"
+        return out
+    corps = r.json()
+    layouts = corps.get("layouts", []) if isinstance(corps, dict) else []
+    for lay in layouts:
+        lid = lay.get("id")
+        detail = _detail_layout(zoho, lid)
+        sections = detail.get("sections") or lay.get("sections") or []
+        entry = {"layout": detail.get("name") or lay.get("name"), "id": lid,
+                 "sections": [], "http": None, "reponse": None, "verif": None}
+        payload_sections = []
+        for sec in sections:
+            champs_sec = []
+            for f in (sec.get("fields") or []):
+                api = f.get("api_name")
+                if api in ids_champs:
+                    champs_sec.append({"id": f.get("id") or ids_champs[api],
+                                       "pick_list_values": persistes[api]})
+            if champs_sec:
+                payload_sections.append({"id": sec.get("id"), "fields": champs_sec})
+                entry["sections"].append(
+                    {"id": sec.get("id"),
+                     "champs": [c["id"] for c in champs_sec]})
+        if not payload_sections:
+            entry["note"] = "aucun champ Type/Lead_Source dans ce layout"
+            out["layouts"].append(entry)
+            continue
+        if dry_run:
+            out["layouts"].append(entry)
+            continue
+        pr = zoho.req("PATCH", f"/settings/layouts/{lid}", params={"module": "Deals"},
+                      json={"layouts": [{"id": lid, "sections": payload_sections}]})
+        entry["http"] = pr.status_code
+        try:
+            entry["reponse"] = pr.json()
+        except Exception:
+            entry["reponse"] = pr.text[:300]
+        # verification en relecture : les valeurs anglaises ne doivent plus
+        # apparaitre associees au layout pour ces champs
+        apres = _detail_layout(zoho, lid)
+        reste = []
+        for sec in (apres.get("sections") or []):
+            for f in (sec.get("fields") or []):
+                if f.get("api_name") in a_exclure:
+                    for v in (f.get("pick_list_values") or []):
+                        if str(v.get("actual_value") or "") == a_exclure[f["api_name"]]:
+                            reste.append({f["api_name"]: v})
+        if reste:
+            entry["verif"] = reste
+        elif not any(sec.get("fields") for sec in (apres.get("sections") or [])):
+            entry["verif"] = "non verifiable (layout sans champs en relecture)"
+        else:
+            entry["verif"] = "OK : valeurs anglaises absentes des listes"
+        out["layouts"].append(entry)
+    return out
 
 
 @workflows.activity()
@@ -369,8 +488,8 @@ async def chiffrer(dry_run: bool) -> dict:
 
     # --- ETAPE A : ajout des valeurs francaises (AVANT toute ecriture de deal) ---
     for api, ajout in (("Type", TYPE_FR), ("Lead_Source", SOURCE_FR)):
-        rapport["picklists"]["ajout"][api] = _maj_picklist(
-            rapport, zoho, api, structures.get(api), [ajout], [], dry_run)
+        rapport["picklists"]["ajout"][api] = _ajouter_valeurs(
+            rapport, zoho, api, structures.get(api), [ajout], dry_run)
 
     # --- ETAPE B : chiffrage des deals balises ---
     comptes = _charger_comptes(rapport, zoho)
@@ -413,7 +532,7 @@ async def chiffrer(dry_run: bool) -> dict:
             a = {"deal": d.get("Deal_Name"), "id": d.get("id"), "montant_financer": montant,
                  "loyer_mensuel": loyer, "valeur_residuelle": vr, "action": "", "verification": None}
             res["affaires"].append(a)
-            divergents = {k: v for k, v in cible.items() if d.get(k) != v}
+            divergents = {k: v for k, v in cible.items() if str(d.get(k)) != str(v)}
             financement_ok = (d.get("Financeur_organismes") or {}).get("id") == FINANCEUR_ID
             desc = str(d.get("Description") or "")
             note_presente = MARQUEUR_NOTE in desc
@@ -451,7 +570,7 @@ async def chiffrer(dry_run: bool) -> dict:
                 a["action"] += f" ; relecture HTTP {fr.status_code}"
                 continue
             fiche = fr.json().get("data", [{}])[0]
-            ecarts = [k for k, v in cible.items() if fiche.get(k) != v]
+            ecarts = [k for k, v in cible.items() if str(fiche.get(k)) != str(v)]
             if (fiche.get("Financeur_organismes") or {}).get("id") != FINANCEUR_ID:
                 ecarts.append("Financeur_organismes")
             if MARQUEUR_NOTE not in str(fiche.get("Description") or ""):
@@ -477,21 +596,26 @@ async def chiffrer(dry_run: bool) -> dict:
                 rapport["avertissements"].append(
                     f"{d.get('Deal_Name')} non conforme : {ecarts}")
 
-    # --- ETAPE C : re-scan puis suppression des valeurs anglaises ---
+    # --- ETAPE C : re-scan puis retrait des valeurs anglaises des listes (layouts) ---
     rapport["usage_valeurs_anglaises_apres"] = _scan_valeurs(zoho, rapport)
-    for api, val_en in (("Type", TYPE_EN), ("Lead_Source", SOURCE_EN)):
-        consos = rapport["usage_valeurs_anglaises_apres"][api]
-        if dry_run:
+    if dry_run:
+        for api, val_en in (("Type", TYPE_EN), ("Lead_Source", SOURCE_EN)):
+            consos = rapport["usage_valeurs_anglaises_apres"][api]
             rapport["picklists"]["suppression"][api] = {
                 "prevu": val_en, "consommateurs_restants": consos,
                 "sera_supprimee": not consos}
-            continue
-        if consos:
-            rapport["picklists"]["suppression"][api] = {
-                "supprimee": False, "consommateurs_restants": consos}
-            continue
-        rapport["picklists"]["suppression"][api] = _maj_picklist(
-            rapport, zoho, api, structures.get(api), [], [val_en], dry_run=False)
+        rapport["suppression_layouts"] = {
+            "prevu": "PATCH settings/layouts : « New Business » et « Partner » "
+                     "marquees unused dans tous les layouts Deals"}
+    else:
+        bloques = {api: rapport["usage_valeurs_anglaises_apres"][api]
+                   for api in ("Type", "Lead_Source")}
+        if any(bloques.values()):
+            rapport["picklists"]["suppression"] = {
+                "supprimee": False, "consommateurs_restants": bloques}
+        else:
+            rapport["suppression_layouts"] = _supprimer_valeurs_layouts(
+                rapport, zoho, dry_run=False)
     return rapport
 
 
