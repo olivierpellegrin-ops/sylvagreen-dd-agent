@@ -19,16 +19,19 @@ Formule valeur residuelle (retenue le 07/12/2026, vie utile) :
   Pratique marche credit-bail (cefin.fr) : option d'achat materiel industriel
   5-7 ans = 1 a 6 % du prix HT ; la formule vie utile est un chiffrage de TEST.
 
-Passe « convention holding » (mode="convention", 07/12/2026) :
+Passe « convention holding » (mode="convention", 07/12/2026, rév. gains) :
   - Montant_Total_payer = somme des loyers du bail (loyer mensuel x duree,
     VR non incluse : l'option d'achat se paie en sus au terme).
-  - Base_de_r_mun_ration = « Loyers » (choix acté par Olivier).
-  - convention_holding = 10 % : « Commission gérant sur loyers » du modele
-    financier de la holding (sylvagreen-capital-simulation-10-ans-avec-
-    credit-bail-v2.xlsx, onglet Hypothèses : 10 % des loyers encaisses).
+  - Base_de_r_mun_ration = « Gains » (valeur ajoutee a la picklist au besoin).
+    REVISION d'Olivier (07/12 au soir) : 10 % des loyers prelevait plus que
+    la marge de taux (banque a 4-5 %, prete au client a 8 %) ; la commission
+    se prend sur les GAINS du bail, pas sur les loyers.
+  - convention_holding = 10 %.
+  - Gains = Montant_Total_payer - Montant_financer (interets du bail).
   - Apport_du_Client = 20 % du montant a financer (TEST).
   - Amount (« Montant ») = commission SylvaGreen Management =
-    10 % x Montant_Total_payer (base Loyers).
+    10 % x Gains (base Gains).
+  - L'ancienne note « base Loyers » est REMPLACEE par la note révisée.
   Champs lus sur la fiche (loyer, montant, duree) : jamais recalcules,
   la passe derive tout des valeurs deja stockees et verifiees.
 
@@ -83,11 +86,26 @@ NOTE_CHIFFRAGE = (
 )
 MARQUEUR_NOTE = NOTE_CHIFFRAGE[:30]
 
-# --- Passe convention holding (07/12/2026) ---
-PCT_CONVENTION = 10.0   # % commission SylvaGreen Management sur les loyers
+# --- Passe convention holding (07/12/2026, rév. base GAINS le 07/12 au soir) ---
+PCT_CONVENTION = 10.0   # % commission SylvaGreen Management sur les GAINS
 PART_APPORT = 0.20       # apport client = 20 % du montant à financer (TEST)
-BASE_REMU = "Loyers"     # valeur picklist « Base de rémunération »
+BASE_REMU = "Gains"      # valeur picklist « Base de rémunération » (ajoutée au besoin)
+# Gains = Montant total à payer (somme des loyers) - Montant à financer (capital).
+# Révision d'Olivier : 10 % des loyers prélevait plus que la marge de taux
+# (la banque prête à 4-5 %, on prête à 8 % : 10 % des loyers = toute la marge
+# + une part du capital de la banque, illogique). La commission se prend
+# sur les gains du bail, pas sur les loyers.
 NOTE_CONVENTION = (
+    "[07/12/2026] Convention holding (TEST, révision base gains) : "
+    "rémunération SylvaGreen Management = 10 % des gains du bail "
+    "(base de rémunération : Gains). Gains = montant total à payer "
+    "(somme des 60 loyers, valeur résiduelle non incluse, option "
+    "d'achat en sus) moins le montant à financer (capital du prêt). "
+    "Apport client (test) = 20 % du montant à financer. "
+    "Montant = commission = 10 % des gains."
+)
+MARQUEUR_NOTE_CONVENTION = "révision base gains"  # sous-chaine, distincte de l'ancienne note
+NOTE_CONVENTION_ANCIENNE = (
     "[07/12/2026] Convention holding (TEST) : rémunération SylvaGreen "
     "Management = 10 % des loyers encaissés sur la durée du bail "
     "(base de rémunération : Loyers ; modèle financier holding, "
@@ -96,7 +114,6 @@ NOTE_CONVENTION = (
     "Apport client (test) = 20 % du montant à financer. "
     "Montant = commission = 10 % du montant total à payer."
 )
-MARQUEUR_NOTE_CONVENTION = NOTE_CONVENTION[:30]
 
 CHAMPS_CONVENTION = (
     "Deal_Name,Tag,Pipeline,Stage,Montant_financer,Dur_e_des_loyers,"
@@ -639,12 +656,57 @@ def _iterer_deals_champs(zoho: Zoho, champs: str):
             return
 
 
+def _ajouter_valeur_base_remu(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
+    """Assure la présence de la valeur « Gains » dans la picklist
+    Base_de_r_mun_ration (ajout idempotent via PATCH settings/fields)."""
+    res = {"champ": "Base_de_r_mun_ration", "valeur": BASE_REMU,
+           "ajoutee": False, "deja_presente": False, "http": None,
+           "reponse": None, "erreur": None}
+    r = zoho.req("GET", "/settings/fields", params={"module": "Deals"})
+    if r.status_code != 200:
+        res["erreur"] = f"GET settings/fields -> HTTP {r.status_code}"
+        return res
+    f = next((f for f in r.json().get("fields", [])
+              if f.get("api_name") == "Base_de_r_mun_ration"), None)
+    if not f:
+        res["erreur"] = "champ Base_de_r_mun_ration introuvable"
+        return res
+    det = _detail_champ(rapport, zoho, f["id"])
+    actuels = {v.get("actual_value") for v in (det.get("pick_list_values") or [])}
+    res["valeurs_avant"] = sorted(x for x in actuels if x)
+    if BASE_REMU in actuels:
+        res["deja_presente"] = True
+        return res
+    if dry_run:
+        res["ajoutee"] = "prevue"
+        return res
+    corps = {"fields": [{"pick_list_values": [
+        {"actual_value": BASE_REMU, "display_value": BASE_REMU}]}]}
+    pr = zoho.req("PATCH", f"/settings/fields/{f['id']}",
+                  params={"module": "Deals"}, json=corps)
+    res["http"] = pr.status_code
+    try:
+        res["reponse"] = pr.json()
+    except Exception:
+        res["reponse"] = pr.text[:300]
+    apres = _detail_champ(rapport, zoho, f["id"])
+    actuels2 = {v.get("actual_value") for v in (apres.get("pick_list_values") or [])}
+    res["valeurs_apres"] = sorted(x for x in actuels2 if x)
+    if BASE_REMU in actuels2:
+        res["ajoutee"] = True
+    else:
+        res["erreur"] = f"{BASE_REMU} absente en relecture"
+    return res
+
+
 def _convention_holding(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
     """Passe convention holding sur les affaires balisées : dérive tout des
     valeurs stockées (loyer, montant, durée), écrit Montant_Total_payer,
     Base_de_r_mun_ration, convention_holding, Apport_du_Client et Amount
-    (= commission), puis vérifie l'ensemble en relecture."""
-    out = {"affaires": [], "nb": 0, "nb_chiffrees": 0, "nb_deja_conformes": 0}
+    (= commission = 10 % des GAINS : total à payer - montant à financer),
+    remplace l'ancienne note « base Loyers », puis vérifie en relecture."""
+    out = {"affaires": [], "nb": 0, "nb_chiffrees": 0, "nb_deja_conformes": 0,
+           "picklist_base": _ajouter_valeur_base_remu(rapport, zoho, dry_run)}
     for d in _iterer_deals_champs(zoho, CHAMPS_CONVENTION):
         if not _a_la_balise(d):
             continue
@@ -667,7 +729,8 @@ def _convention_holding(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
         montant = float(montant_brut)
         duree = int(float(duree_brut))
         total = round(loyer * duree, 2)
-        commission = round(total * PCT_CONVENTION / 100.0, 2)
+        gains = round(total - montant, 2)
+        commission = round(gains * PCT_CONVENTION / 100.0, 2)
         apport = round(montant * PART_APPORT, 2)
         cible = {
             "Montant_Total_payer": total,
@@ -676,7 +739,8 @@ def _convention_holding(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
             "Apport_du_Client": apport,
             "Amount": commission,
         }
-        a.update({"montant_total_a_payer": total, "commission": commission,
+        a.update({"montant_total_a_payer": total, "gains": gains,
+                  "commission": commission,
                   "apport_client": apport, "loyer_mensuel": loyer,
                   "montant_financer": montant, "duree": duree})
         divergents = {k: v for k, v in cible.items() if not _egal(d.get(k), v)}
@@ -695,7 +759,11 @@ def _convention_holding(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
         payload = {"id": d["id"]}
         payload.update(cible)
         if not note_presente:
-            payload["Description"] = (desc + ("\n\n" if desc else "") + NOTE_CONVENTION).strip()
+            # remplace l'ancienne note « base Loyers » si présente, sinon ajoute
+            desc_nettoyee = desc.replace(NOTE_CONVENTION_ANCIENNE, "").strip()
+            payload["Description"] = (
+                desc_nettoyee + ("\n\n" if desc_nettoyee else "") + NOTE_CONVENTION
+            ).strip()
         r = zoho.req("PUT", "/Deals", json={"data": [payload]})
         if r.status_code == 200:
             corps = r.json().get("data", [{}])[0]
@@ -731,6 +799,7 @@ def _convention_holding(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
             "pct_convention": fiche.get("convention_holding"),
             "apport_client": fiche.get("Apport_du_Client"),
             "amount_commission": fiche.get("Amount"),
+            "gains_attendus": gains,
             "ecarts": ecarts,
         }
         if ecarts:
