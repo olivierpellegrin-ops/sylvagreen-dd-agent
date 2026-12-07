@@ -297,6 +297,18 @@ def _scan_valeurs(zoho: Zoho, rapport: dict) -> dict:
     return consos
 
 
+def _egal(a, b) -> bool:
+    """Comparaison tolérante : numérique si possible, sinon textuelle.
+
+    Nécessaire car Zoho renvoie Dur_e_des_loyers en chaîne (« 60 ») et les
+    nombres sans décimale (8, 150000) alors que les cibles sont des floats.
+    """
+    try:
+        return float(a) == float(b)
+    except (TypeError, ValueError):
+        return str(a) == str(b)
+
+
 def _detail_champ(rapport: dict, zoho: Zoho, field_id: str) -> dict:
     """Relit la structure complete d'un champ (reponse encapsulee sous fields/data)."""
     r = zoho.req("GET", f"/settings/fields/{field_id}", params={"module": "Deals"})
@@ -351,6 +363,44 @@ def _ajouter_valeurs(rapport: dict, zoho: Zoho, api_name: str, struct: dict,
     for a in res["ajoutes"]:
         if a not in actuels:
             res["erreur"] = f"{a} absente en relecture"
+    return res
+
+
+def _preparer_ajout(rapport: dict, zoho: Zoho, struct: dict, val_en: str,
+                    dry_run: bool) -> dict:
+    """Libère le libellé français : l'option anglaise (désormais unused dans
+    tous les layouts) reprend son libellé anglais d'origine, ce qui permet
+    ensuite d'ajouter l'option française sans « Duplicate option display_value ».
+    """
+    res = {"option": val_en, "http": None, "reponse": None, "erreur": None, "fait": False}
+    if not isinstance(struct, dict) or "id" not in struct:
+        res["erreur"] = "structure introuvable"
+        return res
+    opt = next((v for v in (struct.get("pick_list_values") or [])
+                if str(v.get("actual_value") or "") == val_en and v.get("id")), None)
+    if not opt:
+        res["erreur"] = f"option {val_en} introuvable"
+        return res
+    if (opt.get("display_value") or "") == val_en:
+        res["fait"] = True  # déjà renommée (libellé = valeur anglaise)
+        return res
+    if dry_run:
+        return res
+    corps = {"fields": [{"pick_list_values": [
+        {"id": opt["id"], "actual_value": val_en, "display_value": val_en}]}]}
+    r = zoho.req("PATCH", f"/settings/fields/{struct['id']}",
+                 params={"module": "Deals"}, json=corps)
+    res["http"] = r.status_code
+    try:
+        res["reponse"] = r.json()
+    except Exception:
+        res["reponse"] = r.text[:300]
+    apres = _detail_champ(rapport, zoho, struct["id"])
+    opt2 = next((v for v in (apres.get("pick_list_values") or [])
+                 if v.get("id") == opt["id"]), None)
+    res["fait"] = bool(opt2 and (opt2.get("display_value") or "") == val_en)
+    if not res["fait"]:
+        res["erreur"] = f"display non renommé en relecture : {opt2}"
     return res
 
 
@@ -488,10 +538,18 @@ async def chiffrer(dry_run: bool) -> dict:
     rapport["structures_brutes"] = {k: _resume_struct(v) for k, v in structures.items()}
     rapport["usage_valeurs_anglaises_avant"] = _scan_valeurs(zoho, rapport)
 
-    # --- ETAPE A : ajout des valeurs francaises (AVANT toute ecriture de deal) ---
-    for api, ajout in (("Type", TYPE_FR), ("Lead_Source", SOURCE_FR)):
+    # --- ETAPE A : libelle anglais rendu a l'option anglaise, puis ajout des
+    #     valeurs francaises (AVANT toute ecriture de deal) ---
+    rapport["picklists"]["renommage"] = {}
+    for api, ajout, val_en in (("Type", TYPE_FR, TYPE_EN),
+                               ("Lead_Source", SOURCE_FR, SOURCE_EN)):
+        struct = structures.get(api)
+        ren = _preparer_ajout(rapport, zoho, struct, val_en, dry_run)
+        rapport["picklists"]["renommage"][api] = ren
+        if not dry_run and ren.get("fait"):
+            struct = _detail_champ(rapport, zoho, struct["id"])  # structure fraiche
         rapport["picklists"]["ajout"][api] = _ajouter_valeurs(
-            rapport, zoho, api, structures.get(api), [ajout], dry_run)
+            rapport, zoho, api, struct, [ajout], dry_run)
 
     # --- ETAPE B : chiffrage des deals balises ---
     comptes = _charger_comptes(rapport, zoho)
@@ -534,7 +592,7 @@ async def chiffrer(dry_run: bool) -> dict:
             a = {"deal": d.get("Deal_Name"), "id": d.get("id"), "montant_financer": montant,
                  "loyer_mensuel": loyer, "valeur_residuelle": vr, "action": "", "verification": None}
             res["affaires"].append(a)
-            divergents = {k: v for k, v in cible.items() if str(d.get(k)) != str(v)}
+            divergents = {k: v for k, v in cible.items() if not _egal(d.get(k), v)}
             financement_ok = (d.get("Financeur_organismes") or {}).get("id") == FINANCEUR_ID
             desc = str(d.get("Description") or "")
             note_presente = MARQUEUR_NOTE in desc
@@ -572,7 +630,7 @@ async def chiffrer(dry_run: bool) -> dict:
                 a["action"] += f" ; relecture HTTP {fr.status_code}"
                 continue
             fiche = fr.json().get("data", [{}])[0]
-            ecarts = [k for k, v in cible.items() if str(fiche.get(k)) != str(v)]
+            ecarts = [k for k, v in cible.items() if not _egal(fiche.get(k), v)]
             if (fiche.get("Financeur_organismes") or {}).get("id") != FINANCEUR_ID:
                 ecarts.append("Financeur_organismes")
             if MARQUEUR_NOTE not in str(fiche.get("Description") or ""):
