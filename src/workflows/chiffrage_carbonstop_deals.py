@@ -1,0 +1,462 @@
+"""Workflow chiffrage-carbonstop-deals : passe les 20 affaires balisees
+« Carbon-Stop » en chiffrage TEST complet, en valeurs francaises.
+
+Etapes (reel) :
+A. picklists : ajoute « Nouveau client » (Type) et « Partenaire » (Lead_Source),
+B. mets a jour chaque deal balise : Type, Lead_Source, Taux_nominal_accord (8 %),
+   Montant_financer (= prix HT, montage 100 %), Dur_e_des_loyers (60),
+   Loyer_mensuel_propos (annuite mensuelle sur 60 mois), Valeur_r_siduelle
+   (formule vie restante), Financeur_organismes (Societe Generale Equipment Finance),
+   + note de chiffrage datee en Description,
+C. re-scanne les deals ; supprime « New Business » et « Partner » des picklists
+   si plus AUCUNE fiche ne les utilise,
+D. verifie TOUT en relecture (champs + balise + pipeline + Amount intact).
+
+Formule valeur residuelle (retenue le 07/12/2026, vie utile) :
+  VR_fin_bail = Prix HT x (vie restante / vie totale)
+  avec vie totale = duree du bail (5 ans) + vie utile restante (15 ans) = 20 ans
+  -> VR = 75 % du prix HT (amortissement lineaire).
+  Pratique marche credit-bail (cefin.fr) : option d'achat materiel industriel
+  5-7 ans = 1 a 6 % du prix HT ; la formule vie utile est un chiffrage de TEST.
+
+dry_run=True : lecture seule, rien n'est ecrit.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import unicodedata
+from datetime import date
+from pathlib import Path
+
+import mistralai.workflows as workflows
+from mistralai.workflows import workflow
+from pydantic import BaseModel
+
+with workflow.unsafe.imports_passed_through():
+    import httpx
+
+ZOHO_ACCOUNTS = "https://accounts.zoho.eu/oauth/v2/token"
+ZOHO_CRM = "https://www.zohoapis.eu/crm/v8"
+BALISE = "Carbon-Stop"
+PIPELINE = "Refinancement"
+
+TAUX_PCT = 8.0          # taux nominal accorde (% / an)
+DUREE_MOIS = 60         # duree des loyers
+VIE_RESTANTE_ANS = 15   # vie utile restante apres le bail
+VIE_TOTALE_ANS = 5 + VIE_RESTANTE_ANS  # 5 ans de bail + 15 ans
+PART_VR = VIE_RESTANTE_ANS / VIE_TOTALE_ANS  # 0.75
+
+TYPE_FR = "Nouveau client"     # nouvelle valeur API du champ Type
+SOURCE_FR = "Partenaire"       # nouvelle valeur API du champ Lead_Source
+TYPE_EN = "New Business"       # valeur a supprimer
+SOURCE_EN = "Partner"          # valeur a supprimer
+
+FINANCEUR_ID = "968010000002472002"  # Societe Generale Equipment Finance
+FINANCEUR_NOM = "Société Générale Equipment Finance"
+
+NOTE_CHIFFRAGE = (
+    "[07/12/2026] Chiffrage TEST (phase d'essai) : taux nominal accordé 8 %/an, "
+    "60 loyers mensuels. Montant à financer = 100 % du prix HT. "
+    "Loyer mensuel proposé = annuité sur 60 mois à 8 %/an. "
+    "Valeur résiduelle estimée au terme : 75 % du prix HT "
+    "(formule vie utile : 15 ans de vie restante sur 20 ans de vie totale, "
+    "amortissement linéaire). "
+    "Financeur pressenti : Société Générale Equipment Finance (test)."
+)
+MARQUEUR_NOTE = NOTE_CHIFFRAGE[:30]
+
+MOTS_CREUX = {"scierie", "scieries", "ets", "et", "fils", "freres", "sas", "sasu",
+              "sa", "sarl", "groupe", "vosges", "jurassienne"}
+
+CHAMPS_DEALS = ("Deal_Name,Tag,Stage,Pipeline,Type,Lead_Source,Taux_nominal_accord,"
+                "Montant_financer,Dur_e_des_loyers,Loyer_mensuel_propos,"
+                "Valeur_r_siduelle,Financeur_organismes,Prix_d_acquisition_HT,"
+                "Fournisseur_quipement,Description")
+
+
+def _fold(s: str) -> str:
+    s = unicodedata.normalize("NFD", str(s or "").lower())
+    return "".join(c for c in s if unicodedata.category(c) != "Mn")
+
+
+def _tokens(nom: str) -> set:
+    mots = re.sub(r"[^a-z0-9 ]", " ", _fold(nom)).split()
+    return {m for m in mots if m not in MOTS_CREUX and not m.isdigit()}
+
+
+class ChiffrageInput(BaseModel):
+    dry_run: bool = True
+
+
+class Zoho:
+    def __init__(self) -> None:
+        self.client = httpx.Client(timeout=60)
+        self.token = None
+
+    def _refresh(self) -> str:
+        r = self.client.post(ZOHO_ACCOUNTS, params={
+            "refresh_token": os.environ.get("ZOHO_REFRESH_TOKEN", ""),
+            "client_id": os.environ.get("ZOHO_CLIENT_ID", ""),
+            "client_secret": os.environ.get("ZOHO_CLIENT_SECRET", ""),
+            "grant_type": "refresh_token",
+        })
+        body = r.json()
+        if "access_token" not in body:
+            raise RuntimeError(f"Refresh token Zoho refuse : HTTP {r.status_code} / {body}")
+        self.token = body["access_token"]
+        return self.token
+
+    def req(self, method: str, url: str, **kw):
+        if not self.token:
+            self._refresh()
+        for attempt in range(2):
+            headers = {**kw.pop("headers", {}), "Authorization": "Zoho-oauthtoken " + self.token}
+            if url.startswith("/"):
+                url = ZOHO_CRM + url
+            r = self.client.request(method, url, headers=headers, **kw)
+            if r.status_code == 401 and attempt == 0:
+                self._refresh()
+                continue
+            return r
+        return r
+
+
+def _lire_data(rapport: dict, zoho: Zoho, path: str, params: dict) -> list:
+    r = zoho.req("GET", path, params=params)
+    if r.status_code == 204:
+        return []
+    if r.status_code != 200:
+        rapport["avertissements"].append(f"GET {path} -> HTTP {r.status_code} : {r.text[:200]}")
+        return []
+    return r.json().get("data", [])
+
+
+def _charger_comptes(rapport: dict, zoho: Zoho) -> list:
+    comptes: list = []
+    params = {"fields": "Account_Name,Account_Type,SIRET", "per_page": 200, "page": 1}
+    while True:
+        r = zoho.req("GET", "/Accounts", params=params)
+        if r.status_code == 204:
+            break
+        if r.status_code != 200:
+            rapport["avertissements"].append(f"Liste comptes -> HTTP {r.status_code}")
+            break
+        body = r.json()
+        comptes.extend(body.get("data", []))
+        info = body.get("info", {})
+        if not info.get("more_records"):
+            break
+        token = info.get("next_page_token") or info.get("page_token")
+        if token:
+            params = {"fields": "Account_Name,Account_Type,SIRET", "per_page": 200, "page_token": token}
+        else:
+            if params.get("page"):
+                params["page"] = params["page"] + 1
+            else:
+                break
+    rapport["nb_comptes_lus"] = len(comptes)
+    return comptes
+
+
+def _trouver_compte(rapport: dict, comptes: list, entree: dict):
+    cible = _tokens(entree["scierie"])
+    if not cible:
+        return None
+    exacts, proches = [], []
+    for a in comptes:
+        toks = _tokens(a["Account_Name"])
+        if toks == cible:
+            exacts.append(a)
+        elif cible.issubset(toks):
+            proches.append((len(toks - cible), a))
+    retenus = exacts or [a for _, a in sorted(proches)[:1]] if (proches or exacts) else []
+    if not retenus:
+        racine = entree["racines"][0].lower() if entree.get("racines") else ""
+        if racine:
+            for a in comptes:
+                if racine in " ".join(_tokens(a["Account_Name"])):
+                    retenus = [a]
+                    break
+    if not retenus:
+        rapport["comptes_introuvables"].append(entree["scierie"])
+        return None
+    if len(retenus) > 1:
+        with_siret = [a for a in retenus if a.get("SIRET")]
+        if with_siret:
+            return with_siret[0]
+    if len(retenus) == 1:
+        return retenus[0]
+    rapport["comptes_ambigus"][entree["scierie"]] = [a["Account_Name"] for a in retenus[:5]]
+    return None
+
+
+def _a_la_balise(deal: dict) -> bool:
+    for t in deal.get("Tag") or []:
+        if (t.get("name") or "").strip().lower() == BALISE.lower():
+            return True
+    return False
+
+
+def _loyer_mensuel(montant: float, taux_pct: float, mois: int) -> float:
+    tm = taux_pct / 100.0 / 12.0
+    return round(montant * tm / (1.0 - (1.0 + tm) ** (-mois)), 2)
+
+
+def _structures_settings(rapport: dict, zoho: Zoho) -> dict:
+    """Lit les structures brutes des champs Type et Lead_Source (id + valeurs)."""
+    r = zoho.req("GET", "/settings/fields", params={"module": "Deals"})
+    out = {}
+    if r.status_code != 200:
+        rapport["avertissements"].append(f"GET settings/fields -> HTTP {r.status_code} : {r.text[:200]}")
+        return out
+    for f in r.json().get("fields", []):
+        if f.get("api_name") in ("Type", "Lead_Source"):
+            rid = zoho.req("GET", f"/settings/fields/{f['id']}", params={"module": "Deals"})
+            out[f["api_name"]] = rid.json() if rid.status_code == 200 else {"http": rid.status_code}
+    return out
+
+
+def _scan_valeurs(zoho: Zoho, rapport: dict) -> dict:
+    """Liste les deals consommant encore les valeurs anglaises."""
+    consos = {"Type": [], "Lead_Source": []}
+    params = {"fields": "Deal_Name,Type,Lead_Source,Tag", "per_page": 200, "page": 1}
+    for _ in range(10):
+        r = zoho.req("GET", "/Deals", params=params)
+        if r.status_code == 204:
+            break
+        if r.status_code != 200:
+            rapport["avertissements"].append(f"Scan deals -> HTTP {r.status_code}")
+            break
+        body = r.json()
+        for d in body.get("data", []):
+            if d.get("Type") == TYPE_EN:
+                consos["Type"].append(d.get("Deal_Name"))
+            if d.get("Lead_Source") == SOURCE_EN:
+                consos["Lead_Source"].append(d.get("Deal_Name"))
+        info = body.get("info", {})
+        if not info.get("more_records"):
+            break
+        token = info.get("next_page_token") or info.get("page_token")
+        if token:
+            params = {"fields": "Deal_Name,Type,Lead_Source,Tag", "per_page": 200, "page_token": token}
+        elif params.get("page"):
+            params["page"] = params["page"] + 1
+        else:
+            break
+    return consos
+
+
+def _construire_liste(struct: dict, ajouts: list, suppressions: list):
+    """Liste complete des valeurs picklist : existantes (avec id) + ajouts - suppressions."""
+    valeurs = (struct or {}).get("pick_list_values") or []
+    liste = []
+    for v in valeurs:
+        actual = str(v.get("actual_value") or v.get("display_value") or "")
+        if actual in suppressions:
+            continue
+        item = {}
+        if v.get("id"):
+            item["id"] = v["id"]
+        item["display_value"] = v.get("display_value") or actual
+        liste.append(item)
+    for a in ajouts:
+        liste.append({"display_value": a})
+    return liste
+
+
+def _maj_picklist(rapport: dict, zoho: Zoho, api_name: str, struct: dict,
+                  ajouts: list, suppressions: list, dry_run: bool) -> dict:
+    res = {"champ": api_name, "ajouts": ajouts, "suppressions": suppressions,
+           "http": None, "reponse": None, "etat_final": None, "erreur": None}
+    if not isinstance(struct, dict) or "id" not in struct:
+        res["erreur"] = "structure introuvable (pas d'id de champ)"
+        return res
+    if dry_run:
+        valeurs = (struct.get("pick_list_values") or [])
+        res["etat_final"] = [f"{v.get('actual_value')}|{v.get('display_value')}"
+                             for v in valeurs]
+        return res
+    liste = _construire_liste(struct, ajouts, suppressions)
+    r = zoho.req("PUT", f"/settings/fields/{struct['id']}", params={"module": "Deals"},
+                 json={"field_label": struct.get("field_label"), "data_type": "picklist",
+                       "pick_list_values": liste})
+    res["http"] = r.status_code
+    try:
+        res["reponse"] = r.json()
+    except Exception:
+        res["reponse"] = r.text[:300]
+    verif = zoho.req("GET", f"/settings/fields/{struct['id']}", params={"module": "Deals"})
+    if verif.status_code == 200:
+        vals = verif.json().get("pick_list_values") or []
+        res["etat_final"] = [f"{v.get('actual_value')}|{v.get('display_value')}" for v in vals]
+    return res
+
+
+@workflows.activity()
+async def chiffrer(dry_run: bool) -> dict:
+    data = json.loads((Path(__file__).parent / "carbonstop_deals.json").read_text(encoding="utf-8"))
+    zoho = Zoho()
+    rapport = {
+        "dry_run": dry_run,
+        "date": str(date.today()),
+        "formule_vr": {"part": PART_VR, "vie_restante_ans": VIE_RESTANTE_ANS,
+                        "vie_totale_ans": VIE_TOTALE_ANS},
+        "nb_comptes_lus": 0,
+        "comptes_introuvables": [],
+        "comptes_ambigus": {},
+        "avertissements": [],
+        "picklists": {"ajout": {}, "suppression": {}},
+        "usage_valeurs_anglaises_avant": {},
+        "usage_valeurs_anglaises_apres": {},
+        "nb_affaires": 0,
+        "resultats": [],
+    }
+
+    structures = _structures_settings(rapport, zoho)
+    rapport["structures_brutes"] = {
+        k: (v.get("pick_list_values") if isinstance(v, dict) else v)
+        for k, v in structures.items()}
+    rapport["usage_valeurs_anglaises_avant"] = _scan_valeurs(zoho, rapport)
+
+    # --- ETAPE A : ajout des valeurs francaises (AVANT toute ecriture de deal) ---
+    for api, ajout in (("Type", TYPE_FR), ("Lead_Source", SOURCE_FR)):
+        rapport["picklists"]["ajout"][api] = _maj_picklist(
+            rapport, zoho, api, structures.get(api), [ajout], [], dry_run)
+
+    # --- ETAPE B : chiffrage des deals balises ---
+    comptes = _charger_comptes(rapport, zoho)
+    rapport["account_type_scieries_recentes"] = {}
+    for entree in data:
+        res = {"scierie": entree["scierie"], "compte": None, "affaires": [], "erreurs": []}
+        rapport["resultats"].append(res)
+        compte = _trouver_compte(rapport, comptes, entree)
+        if not compte:
+            res["erreurs"].append("compte introuvable")
+            continue
+        res["compte"] = compte["Account_Name"]
+        nom_compte = str(compte.get("Account_Name") or "")
+        if nom_compte in ("SAVOLDELLI FRERES SCIERIE", "RICHPAL"):
+            rapport["account_type_scieries_recentes"][nom_compte] = {
+                "Account_Type": compte.get("Account_Type"), "id": compte.get("id")}
+
+        deals = _lire_data(rapport, zoho, f"/Accounts/{compte['id']}/Deals",
+                           {"fields": CHAMPS_DEALS, "per_page": 200})
+        for d in deals:
+            if not _a_la_balise(d):
+                continue
+            rapport["nb_affaires"] += 1
+            prix = d.get("Prix_d_acquisition_HT")
+            if prix is None:
+                res["affaires"].append({"deal": d.get("Deal_Name"), "erreur": "Prix HT absent"})
+                continue
+            montant = round(float(prix), 2)
+            loyer = _loyer_mensuel(montant, TAUX_PCT, DUREE_MOIS)
+            vr = round(montant * PART_VR, 2)
+            cible = {
+                "Type": TYPE_FR,
+                "Lead_Source": SOURCE_FR,
+                "Taux_nominal_accord": TAUX_PCT,
+                "Montant_financer": montant,
+                "Dur_e_des_loyers": DUREE_MOIS,
+                "Loyer_mensuel_propos": loyer,
+                "Valeur_r_siduelle": vr,
+            }
+            a = {"deal": d.get("Deal_Name"), "id": d.get("id"), "montant_financer": montant,
+                 "loyer_mensuel": loyer, "valeur_residuelle": vr, "action": "", "verification": None}
+            res["affaires"].append(a)
+            divergents = {k: v for k, v in cible.items() if d.get(k) != v}
+            financement_ok = (d.get("Financeur_organismes") or {}).get("id") == FINANCEUR_ID
+            desc = str(d.get("Description") or "")
+            note_presente = MARQUEUR_NOTE in desc
+            if not divergents and financement_ok and note_presente:
+                a["action"] = "deja conforme"
+                if dry_run:
+                    continue
+            else:
+                a["action"] = "mise a jour prevue : " + ",".join(
+                    list(divergents) + ([] if financement_ok else ["Financeur_organismes"])
+                    + ([] if note_presente else ["Description(note)"]))
+                if dry_run:
+                    continue
+            payload = {"id": d["id"]}
+            payload.update(cible)
+            if not financement_ok:
+                payload["Financeur_organismes"] = {"id": FINANCEUR_ID}
+            if not note_presente:
+                payload["Description"] = (desc + ("\n\n" if desc else "") + NOTE_CHIFFRAGE).strip()
+            r = zoho.req("PUT", "/Deals", json={"data": [payload]})
+            if r.status_code == 200:
+                corps = r.json().get("data", [{}])[0]
+                if corps.get("code") == "SUCCESS":
+                    a["action"] = "chiffree"
+                else:
+                    a["action"] = f"refuse : {corps}"
+                    continue
+            else:
+                a["action"] = f"HTTP {r.status_code} : {r.text[:200]}"
+                continue
+            # verification complete en relecture
+            fr = zoho.req("GET", f"/Deals/{d['id']}",
+                          params={"fields": CHAMPS_DEALS + ",Amount"})
+            if fr.status_code != 200:
+                a["action"] += f" ; relecture HTTP {fr.status_code}"
+                continue
+            fiche = fr.json().get("data", [{}])[0]
+            ecarts = [k for k, v in cible.items() if fiche.get(k) != v]
+            if (fiche.get("Financeur_organismes") or {}).get("id") != FINANCEUR_ID:
+                ecarts.append("Financeur_organismes")
+            if MARQUEUR_NOTE not in str(fiche.get("Description") or ""):
+                ecarts.append("note chiffrage")
+            if fiche.get("Pipeline") != PIPELINE:
+                ecarts.append("pipeline")
+            if not _a_la_balise(fiche):
+                ecarts.append("balise")
+            if fiche.get("Amount") is not None:
+                ecarts.append("Amount modifie !")
+            a["verification"] = {
+                "etape": fiche.get("Stage"), "type": fiche.get("Type"),
+                "origine": fiche.get("Lead_Source"), "taux": fiche.get("Taux_nominal_accord"),
+                "montant_financer": fiche.get("Montant_financer"),
+                "duree": fiche.get("Dur_e_des_loyers"),
+                "loyer": fiche.get("Loyer_mensuel_propos"),
+                "vr": fiche.get("Valeur_r_siduelle"),
+                "financeur": (fiche.get("Financeur_organismes") or {}).get("name"),
+                "balise": [t.get("name") for t in (fiche.get("Tag") or [])],
+                "ecarts": ecarts,
+            }
+            if ecarts:
+                rapport["avertissements"].append(
+                    f"{d.get('Deal_Name')} non conforme : {ecarts}")
+
+    # --- ETAPE C : re-scan puis suppression des valeurs anglaises ---
+    rapport["usage_valeurs_anglaises_apres"] = _scan_valeurs(zoho, rapport)
+    for api, val_en in (("Type", TYPE_EN), ("Lead_Source", SOURCE_EN)):
+        consos = rapport["usage_valeurs_anglaises_apres"][api]
+        if dry_run:
+            rapport["picklists"]["suppression"][api] = {
+                "prevu": val_en, "consommateurs_restants": consos,
+                "sera_supprimee": not consos}
+            continue
+        if consos:
+            rapport["picklists"]["suppression"][api] = {
+                "supprimee": False, "consommateurs_restants": consos}
+            continue
+        rapport["picklists"]["suppression"][api] = _maj_picklist(
+            rapport, zoho, api, structures.get(api), [], [val_en], dry_run=False)
+    return rapport
+
+
+@workflows.workflow.define(
+    name="chiffrage-carbonstop-deals",
+    workflow_display_name="Chiffrage affaires Carbon Stop",
+    workflow_description="Chiffrage TEST des affaires Carbon-Stop : taux 8 %, 60 loyers, "
+                          "loyer mensuel, valeur residuelle (formule vie utile 15/20 ans), "
+                          "financeur Societe Generale, valeurs picklist francaises.",
+)
+class ChiffrageCarbonStopWorkflow:
+    @workflows.workflow.entrypoint
+    async def run(self, input: ChiffrageInput) -> dict:
+        return await chiffrer(dry_run=input.dry_run)
