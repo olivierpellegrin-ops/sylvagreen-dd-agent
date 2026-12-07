@@ -212,11 +212,46 @@ def _structures_settings(rapport: dict, zoho: Zoho) -> dict:
     if r.status_code != 200:
         rapport["avertissements"].append(f"GET settings/fields -> HTTP {r.status_code} : {r.text[:200]}")
         return out
-    for f in r.json().get("fields", []):
+    corps = r.json()
+    champs = corps.get("fields", []) if isinstance(corps, dict) else []
+    rapport["avertissements"].append(
+        f"settings/fields: HTTP 200, cles={list(corps)[:8]}, {len(champs)} champs")
+    for f in champs:
         if f.get("api_name") in ("Type", "Lead_Source"):
-            rid = zoho.req("GET", f"/settings/fields/{f['id']}", params={"module": "Deals"})
-            out[f["api_name"]] = rid.json() if rid.status_code == 200 else {"http": rid.status_code}
+            fid = f.get("id")
+            rapport["avertissements"].append(
+                f"champ {f.get('api_name')}: id={fid}, cles={list(f)[:12]}")
+            rid = zoho.req("GET", f"/settings/fields/{fid}", params={"module": "Deals"})
+            if rid.status_code != 200:
+                out[f["api_name"]] = {"http": rid.status_code, "texte": rid.text[:300]}
+                rapport["avertissements"].append(
+                    f"GET settings/fields/{fid} -> HTTP {rid.status_code} : {rid.text[:300]}")
+            else:
+                try:
+                    out[f["api_name"]] = rid.json()
+                except Exception:
+                    out[f["api_name"]] = {"texte_brut": rid.text[:300]}
     return out
+
+
+def _resume_struct(v) -> dict:
+    """Resume une structure de champ pour le rapport (sans perdre id ni http)."""
+    if not isinstance(v, dict):
+        return {"brut": str(v)[:200]}
+    base = {k: v.get(k) for k in ("id", "field_label", "api_name", "data_type",
+                                  "http", "texte", "texte_brut") if k in v}
+    if not any(k in v for k in ("id", "pick_list_values")):
+        base["cles"] = list(v)[:15]
+        for nest in ("data", "fields"):
+            if nest in v and isinstance(v[nest], dict):
+                base[f"{nest}_cles"] = list(v[nest])[:15]
+    vals = v.get("pick_list_values")
+    if isinstance(vals, list):
+        base["pick_list_values"] = [
+            {k: e.get(k) for k in ("id", "actual_value", "display_value",
+                                   "sequence_number", "maps")}
+            for e in vals if isinstance(e, dict)]
+    return base
 
 
 def _scan_valeurs(zoho: Zoho, rapport: dict) -> dict:
@@ -316,9 +351,7 @@ async def chiffrer(dry_run: bool) -> dict:
     }
 
     structures = _structures_settings(rapport, zoho)
-    rapport["structures_brutes"] = {
-        k: (v.get("pick_list_values") if isinstance(v, dict) else v)
-        for k, v in structures.items()}
+    rapport["structures_brutes"] = {k: _resume_struct(v) for k, v in structures.items()}
     rapport["usage_valeurs_anglaises_avant"] = _scan_valeurs(zoho, rapport)
 
     # --- ETAPE A : ajout des valeurs francaises (AVANT toute ecriture de deal) ---
