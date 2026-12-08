@@ -189,6 +189,7 @@ async def rattacher_comptes(
         "pilotes",
         "layouts",
         "pipeline",
+        "prix",
     ):
         raise ValueError(f"Action inconnue : {action}")
     async with httpx.AsyncClient(timeout=60) as client:
@@ -512,6 +513,34 @@ async def rattacher_comptes(
                     "Tag": [(t or {}).get("name") for t in (d.get("Tag") or [])],
                 }
             return reponse
+
+        if action == "prix":
+            # Prix d'acquisition HT du deal Lesbats pilote : devis AJP
+            # 632 703 EUR + installation 10 000 EUR (transport a calculer).
+            rpx = await client.put(
+                f"{ZOHO_CRM}/Deals/{LES_ID}",
+                json={"data": [{"Prix_d_acquisition_HT": 642703}]},
+                headers=headers,
+            )
+            rapport_prix: dict = {
+                "action": "prix",
+                "http": rpx.status_code,
+                "corps": rpx.text[:300],
+            }
+            rvx = await client.get(
+                f"{ZOHO_CRM}/Deals/{LES_ID}",
+                params={"fields": "Deal_Name,Prix_d_acquisition_HT,Pipeline,Tag"},
+                headers=headers,
+            )
+            if rvx.status_code == 200:
+                dx = (rvx.json().get("data") or [{}])[0]
+                rapport_prix["lesbats"] = {
+                    "Deal_Name": dx.get("Deal_Name"),
+                    "Prix_d_acquisition_HT": dx.get("Prix_d_acquisition_HT"),
+                    "Pipeline": dx.get("Pipeline"),
+                    "Tag": [(t or {}).get("name") for t in (dx.get("Tag") or [])],
+                }
+            return rapport_prix
 
         if action == "verifier":
             rapport.update(await _scan_comptes(client, headers))
