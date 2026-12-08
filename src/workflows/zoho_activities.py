@@ -110,7 +110,10 @@ async def fetch_module_meta(module: str, access_token: Optional[str] = None) -> 
             rr = await client.get(
                 f"{ZOHO_CRM}/{module}", params={"per_page": 1}, headers=headers
             )
-            rr.raise_for_status()
+            if rr.status_code != 200:
+                raise ValueError(
+                    f"Lecture {module} refusee : HTTP {rr.status_code} / {rr.text[:300]}"
+                )
             data = rr.json().get("data", [])
             return {
                 "module": module,

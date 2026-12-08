@@ -42,7 +42,12 @@ class ZohoMetaWorkflow:
             refresh_token = tok["refresh_token"]
         resultats = {}
         for m in input.modules:
-            resultats[m] = await fetch_module_meta(m, access_token)
+            try:
+                resultats[m] = await fetch_module_meta(m, access_token)
+            except Exception as e:
+                # Un module refuse (scope insuffisant, 401/403...) ne doit JAMAIS
+                # faire perdre le refresh token obtenu par l'echange.
+                resultats[m] = {"module": m, "erreur": str(e)[:500]}
         return {
             "refresh_token_obtenu": refresh_token,
             "modules": resultats,
