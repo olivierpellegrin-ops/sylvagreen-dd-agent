@@ -14,13 +14,15 @@ l'affaire (Account_Name) : après ce workflow, un clic « Synchroniser »
 suffit. Le rapport liste les zohoDealId visés pour la correction SQL locale
 (statut SELECTIONNEE de l'affaire Lesbats).
 
-dry_run=True : lecture seule, rapport prévisionnel, RIEN n'est modifié.
+dry_run=True : lecture seule, rapport complet (dump des affaires balisées,
+candidats par mots-clés, état des comptes), RIEN n'est modifié.
 dry_run=False : rattachements réels + vérification en relecture.
 """
 
 from __future__ import annotations
 
 import os
+import unicodedata
 
 import mistralai.workflows as workflows
 from mistralai.workflows import workflow
@@ -55,7 +57,10 @@ COMPTE_BGI = {
     ),
 }
 
-CHAMPS_AFFAIRES = "Deal_Name,Account_Name,Pipeline,Tag"
+CHAMPS_AFFAIRES = (
+    "Deal_Name,Account_Name,Pipeline,Tag,Stage,Description,"
+    "Equipement_nature_et_marque"
+)
 CHAMPS_COMPTES = "Account_Name,Billing_State,SIRET"
 
 
@@ -67,6 +72,10 @@ class RattacherComptesInput(BaseModel):
 
 def _norm(v) -> str:
     return (v or "").strip()
+
+
+def _sans_accent(s: str) -> str:
+    return unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode()
 
 
 def _a_la_balise(d: dict) -> bool:
@@ -120,16 +129,43 @@ async def _compte_par_siren(client, headers, siren: str):
     }
 
 
+async def _comptes_par_nom(client, headers, debut: str) -> list:
+    r = await client.get(
+        f"{ZOHO_CRM}/Accounts/search",
+        params={
+            "criteria": f"(Account_Name:starts_with:{debut})",
+            "fields": CHAMPS_COMPTES,
+        },
+        headers=headers,
+    )
+    if r.status_code == 204:
+        return []
+    if r.status_code != 200:
+        return [{"erreur": f"HTTP {r.status_code} / {r.text[:200]}"}]
+    out = []
+    for c in r.json().get("data") or []:
+        out.append(
+            {
+                "id": str(c.get("id")),
+                "nom": _norm(c.get("Account_Name")),
+                "region": _norm(c.get("Billing_State")) or None,
+                "siren": _norm(c.get("SIRET")) or None,
+            }
+        )
+    return out
+
+
 @workflows.activity()
 async def rattacher_comptes(dry_run: bool) -> dict:
     rapport = {"dry_run": dry_run, "avertissements": [], "erreurs": []}
     async with httpx.AsyncClient(timeout=60) as client:
         headers = {"Authorization": "Zoho-oauthtoken " + await _jeton(client)}
 
-        # --- ETAPE A : affaires balisées « Carbon-Stop » / Refinancement ---
-        affaires = []
+        # --- ETAPE A : lecture de TOUTES les affaires ---
+        balisees = []
+        suspects = []
         page = 1
-        while page < 25:
+        while page < 20:
             r = await client.get(
                 f"{ZOHO_CRM}/Deals",
                 params={
@@ -148,28 +184,51 @@ async def rattacher_comptes(dry_run: bool) -> dict:
                 )
             body = r.json()
             for d in body.get("data", []):
-                if not _a_la_balise(d):
-                    continue
-                if _norm(d.get("Pipeline")) != PIPELINE:
-                    continue
                 compte = d.get("Account_Name") or {}
-                affaires.append(
-                    {
-                        "zohoDealId": str(d.get("id")),
-                        "deal": _norm(d.get("Deal_Name")) or "—",
-                        "compte_id": str(compte.get("id") or ""),
-                        "compte": _norm(compte.get("name")) or "—",
-                    }
-                )
+                fiche = {
+                    "zohoDealId": str(d.get("id")),
+                    "deal": _norm(d.get("Deal_Name")) or "—",
+                    "compte_id": str(compte.get("id") or ""),
+                    "compte": _norm(compte.get("name")) or "—",
+                    "pipeline": _norm(d.get("Pipeline")),
+                    "etape": _norm(d.get("Stage")),
+                    "description": (
+                        (_norm(d.get("Equipement_nature_et_marque")) or " ")
+                        + " "
+                        + (_norm(d.get("Description")) or "")
+                    ).strip()[:120],
+                }
+                balise_tag = _a_la_balise(d)
+                if balise_tag and _norm(d.get("Pipeline")) == PIPELINE:
+                    balisees.append(fiche)
+                botte = _sans_accent(
+                    fiche["deal"]
+                    + " "
+                    + fiche["compte"]
+                    + " "
+                    + fiche["description"]
+                ).lower()
+                mots = ["lesbats", "bgi", "granulat", "ecorce", "gonnachon"]
+                if any(m in botte for m in mots):
+                    fiche["balise"] = balise_tag
+                    suspects.append(fiche)
             if not (body.get("info") or {}).get("more_records"):
                 break
             page += 1
-        rapport["nb_affaires"] = len(affaires)
+        rapport["nb_lues"] = len(balisees) + len(suspects)
+        rapport["nb_balisees"] = len(balisees)
+        rapport["balisees"] = balisees
+        rapport["suspects"] = suspects
 
         def candidats(motif: str) -> list:
-            m = motif.lower()
+            m = _sans_accent(motif).lower()
             return [
-                a for a in affaires if m in (a["deal"] + " " + a["compte"]).lower()
+                a
+                for a in balisees
+                if m
+                in _sans_accent(
+                    a["deal"] + " " + a["compte"] + " " + a["description"]
+                ).lower()
             ]
 
         cible_lesbats = candidats("lesbats")
@@ -179,11 +238,17 @@ async def rattacher_comptes(dry_run: bool) -> dict:
 
         # --- ETAPE B : comptes cibles ---
         compte_lesbats = await _compte_par_siren(client, headers, SIREN_LESBATS)
+        if not compte_lesbats:
+            par_nom = await _comptes_par_nom(client, headers, "LESBATS")
+            if len(par_nom) == 1:
+                compte_lesbats = par_nom[0]
+            else:
+                rapport["recherche_nom_lesbats"] = par_nom
         rapport["compte_lesbats"] = compte_lesbats
         if not compte_lesbats:
             rapport["erreurs"].append(
-                "Compte SIREN 985620129 introuvable : le rattachement Lesbats "
-                "ne peut pas se faire."
+                "Compte Lesbats (SIREN 985620129 ou nom LESBATS*) introuvable : "
+                "le rattachement Lesbats ne peut pas se faire."
             )
         elif not compte_lesbats.get("region"):
             rapport["avertissements"].append(
@@ -191,6 +256,9 @@ async def rattacher_comptes(dry_run: bool) -> dict:
                 "sera « incomplète » dans le tampon (contrôle A3-bis)."
             )
 
+        rapport["comptes_bgi_existants"] = await _comptes_par_nom(
+            client, headers, "BGI"
+        ) + await _comptes_par_nom(client, headers, "Granulats")
         compte_bgi = await _compte_par_siren(client, headers, COMPTE_BGI["SIRET"])
         if compte_bgi:
             rapport["compte_bgi"] = {**compte_bgi, "statut": "déjà présent"}
@@ -230,10 +298,10 @@ async def rattacher_comptes(dry_run: bool) -> dict:
 
         # --- ETAPE C : rattachements réels ---
         async def rattacher(cible: list, compte, etiquette: str) -> dict:
-            cle = etiquette.lower().replace(" ", "_")
             if not compte:
                 rapport["erreurs"].append(
-                    f"{etiquette} : compte cible introuvable, rien n'a été modifié."
+                    f"{etiquette} : compte cible introuvable, rien n'a été "
+                    "modifié."
                 )
                 return {"action": "abandon : compte cible introuvable"}
             if len(cible) != 1:
@@ -293,7 +361,7 @@ async def rattacher_comptes(dry_run: bool) -> dict:
                 continue
             rv = await client.get(
                 f"{ZOHO_CRM}/Deals/{deal_id}",
-                params={"fields": CHAMPS_AFFAIRES},
+                params={"fields": "Deal_Name,Account_Name"},
                 headers=headers,
             )
             if rv.status_code != 200:
@@ -302,12 +370,12 @@ async def rattacher_comptes(dry_run: bool) -> dict:
                 )
                 continue
             fiche = (rv.json().get("data") or [{}])[0]
-            lu = ((fiche.get("Account_Name") or {}).get("id")) or ""
+            lu = str(((fiche.get("Account_Name") or {}).get("id")) or "")
             rapport[cle]["verification"] = {
                 "compte_lu": _norm((fiche.get("Account_Name") or {}).get("name")),
-                "ok": str(lu) == compte["id"],
+                "ok": lu == compte["id"],
             }
-            if str(lu) != compte["id"]:
+            if lu != compte["id"]:
                 rapport["avertissements"].append(
                     f"{cle} : le compte lu ne correspond pas au compte cible."
                 )
@@ -322,7 +390,7 @@ async def rattacher_comptes(dry_run: bool) -> dict:
         "D AQUITAINE (SIREN 985620129) et l'affaire ex-« Granulats BGI » au "
         "compte BGI Bourgogne Granulés Industrie (SIREN 909897050, créé au "
         "besoin). Rapporte les zohoDealId visés pour le correctif SQL du "
-        "tampon. dry_run=True : lecture seule."
+        "tampon. dry_run=True : lecture seule avec dump complet."
     ),
 )
 class RattacherComptesWorkflow:
