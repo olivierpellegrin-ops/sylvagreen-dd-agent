@@ -182,7 +182,7 @@ async def rattacher_comptes(
     supprimer_ids: list[str] | None,
     ids: list[str] | None,
 ) -> dict:
-    if action not in ("verifier", "nettoyer", "lire", "pilotes"):
+    if action not in ("verifier", "nettoyer", "lire", "pilotes", "layouts"):
         raise ValueError(f"Action inconnue : {action}")
     async with httpx.AsyncClient(timeout=60) as client:
         headers = {"Authorization": "Zoho-oauthtoken " + await _jeton(client)}
@@ -386,6 +386,31 @@ async def rattacher_comptes(
                 }
                 rapport["bgi"] = await fiche(bgi_id)
             return rapport
+
+        if action == "layouts":
+            # Diagnostic : structure REELLE de /settings/layouts (module
+            # Deals) pour localiser le layout du pipeline Refinancement,
+            # sans dumper les gros tableaux fields/profiles.
+            rl = await client.get(
+                f"{ZOHO_CRM}/settings/layouts",
+                params={"module": "Deals"},
+                headers=headers,
+            )
+            if rl.status_code != 200:
+                return {
+                    "action": "layouts",
+                    "http": rl.status_code,
+                    "corps": rl.text[:400],
+                }
+            apercus = []
+            for lay in rl.json().get("layouts", []):
+                cles = sorted(lay.keys())
+                apercu = {"id": str(lay.get("id")), "name": lay.get("name")}
+                for cle in cles:
+                    if "pipe" in cle.lower():
+                        apercu[cle] = lay.get(cle)
+                apercus.append(apercu)
+            return {"action": "layouts", "nb": len(apercus), "layouts": apercus}
 
         if action == "verifier":
             rapport.update(await _scan_comptes(client, headers))
