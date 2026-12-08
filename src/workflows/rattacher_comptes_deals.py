@@ -47,11 +47,14 @@ class RattacherComptesInput(BaseModel):
 
     action="nettoyer" : supprime supprimer_ids (sauf garder_id), puis
     re-scanne pour vérifier.
+    action="lire" : fiche complète des Deals ids (tous les champs lus
+    par la synchro du back-office).
     """
 
     action: str = "verifier"
     garder_id: str | None = None
     supprimer_ids: list[str] | None = None
+    ids: list[str] | None = None
 
 
 def _norm(v) -> str:
@@ -136,13 +139,61 @@ async def _scan_comptes(client, headers) -> dict:
 
 @workflows.activity()
 async def rattacher_comptes(
-    action: str, garder_id: str | None, supprimer_ids: list[str] | None
+    action: str,
+    garder_id: str | None,
+    supprimer_ids: list[str] | None,
+    ids: list[str] | None,
 ) -> dict:
-    if action not in ("verifier", "nettoyer"):
+    if action not in ("verifier", "nettoyer", "lire"):
         raise ValueError(f"Action inconnue : {action}")
     async with httpx.AsyncClient(timeout=60) as client:
         headers = {"Authorization": "Zoho-oauthtoken " + await _jeton(client)}
         rapport: dict = {"action": action}
+
+        if action == "lire":
+            champs = (
+                "Deal_Name,Account_Name,Stage,Type_de_produit,"
+                "Prix_d_acquisition_HT,Financeur_organismes,"
+                "Dur_e_des_loyers,Equipement_nature_et_marque,"
+                "Description,Pipeline,Tag"
+            )
+            fiches = []
+            for did in ids or []:
+                r = await client.get(
+                    f"{ZOHO_CRM}/Deals/{did}",
+                    params={"fields": champs},
+                    headers=headers,
+                )
+                if r.status_code != 200:
+                    fiches.append(
+                        {"id": did, "erreur": f"HTTP {r.status_code} / {r.text[:200]}"}
+                    )
+                    continue
+                d = (r.json().get("data") or [{}])[0]
+                fiches.append(
+                    {
+                        "id": str(d.get("id")),
+                        "Deal_Name": d.get("Deal_Name"),
+                        "Account_Name": (d.get("Account_Name") or {}).get("name"),
+                        "account_id": str(
+                            (d.get("Account_Name") or {}).get("id") or ""
+                        ),
+                        "Stage": d.get("Stage"),
+                        "Type_de_produit": d.get("Type_de_produit"),
+                        "Prix_d_acquisition_HT": d.get("Prix_d_acquisition_HT"),
+                        "Financeur_organismes": (
+                            (d.get("Financeur_organismes") or {}).get("name")
+                        ),
+                        "Dur_e_des_loyers": d.get("Dur_e_des_loyers"),
+                        "Equipement_nature_et_marque": d.get(
+                            "Equipement_nature_et_marque"
+                        ),
+                        "Description": d.get("Description"),
+                        "Pipeline": d.get("Pipeline"),
+                        "Tag": [(t or {}).get("name") for t in (d.get("Tag") or [])],
+                    }
+                )
+            return {"action": "lire", "deals": fiches}
 
         if action == "verifier":
             rapport.update(await _scan_comptes(client, headers))
@@ -186,4 +237,5 @@ class RattacherComptesWorkflow:
             action=input.action,
             garder_id=input.garder_id,
             supprimer_ids=input.supprimer_ids,
+            ids=input.ids,
         )
