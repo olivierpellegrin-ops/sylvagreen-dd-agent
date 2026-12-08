@@ -2,11 +2,12 @@
 
 Teste un trio fourni (client_id, client_secret, refresh_token) contre accounts.zoho.eu,
 ou le trio des secrets workspace si les champs sont vides. Ne lit ni n'ecrit dans le CRM.
+Optionnel : sonde la lecture de modules (GET per_page=1) pour verifier le scope reel.
 """
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import List, Optional
 
 import mistralai.workflows as workflows
 from mistralai.workflows import workflow
@@ -22,6 +23,7 @@ class TestOauthInput(BaseModel):
     client_id: Optional[str] = None
     client_secret: Optional[str] = None
     refresh_token: Optional[str] = None
+    modules: Optional[List[str]] = None
 
 
 @workflows.workflow.define(
@@ -39,4 +41,5 @@ class TestOauthWorkflow:
             client_id=input.client_id,
             client_secret=input.client_secret,
             refresh_token=input.refresh_token,
+            modules=input.modules,
         )
