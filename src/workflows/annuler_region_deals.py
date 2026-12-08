@@ -202,11 +202,11 @@ async def annuler_region(dry_run: bool) -> dict:
         if not champ:
             rapport["suppression_champ"] = {"statut": "champ déjà absent"}
         else:
-            rd = await client.post(
-                f"{ZOHO_CRM}/settings/actions/field/deletions",
+            # Delete Custom Field API : DELETE /settings/fields/{id}?module=X
+            rd = await client.delete(
+                f"{ZOHO_CRM}/settings/fields/{champ['id']}",
                 params={"module": "Deals"},
                 headers=headers,
-                json={"fields": [{"id": champ["id"]}]},
             )
             rapport["suppression_champ"] = {
                 "http": rd.status_code,
