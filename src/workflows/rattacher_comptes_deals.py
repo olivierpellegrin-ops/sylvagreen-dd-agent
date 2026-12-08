@@ -475,6 +475,11 @@ async def rattacher_comptes(
                         {
                             "Layout": {"id": layout_id2},
                             "Stage": "Dossier bancaire",
+                            # MANDATORY_NOT_FOUND : le changement de
+                            # layout exige les champs obligatoires du
+                            # layout cible ; date de clôture plausible
+                            # pour un dossier bancaire en cours.
+                            "Closing_Date": "2027-06-30",
                         }
                     ]
                 },
