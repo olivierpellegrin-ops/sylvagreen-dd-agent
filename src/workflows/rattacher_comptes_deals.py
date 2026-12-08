@@ -182,7 +182,14 @@ async def rattacher_comptes(
     supprimer_ids: list[str] | None,
     ids: list[str] | None,
 ) -> dict:
-    if action not in ("verifier", "nettoyer", "lire", "pilotes", "layouts"):
+    if action not in (
+        "verifier",
+        "nettoyer",
+        "lire",
+        "pilotes",
+        "layouts",
+        "pipeline",
+    ):
         raise ValueError(f"Action inconnue : {action}")
     async with httpx.AsyncClient(timeout=60) as client:
         headers = {"Authorization": "Zoho-oauthtoken " + await _jeton(client)}
@@ -293,18 +300,9 @@ async def rattacher_comptes(
                 layout_id: str | None = None
 
                 def _a_refinancement(lay: dict) -> bool:
-                    for cle in ("pipelines", "pipeline"):
-                        val = lay.get(cle)
-                        if isinstance(val, dict):
-                            val = [val]
-                        if isinstance(val, list):
-                            for p in val:
-                                if (
-                                    _sans_accent((p or {}).get("name") or "")
-                                    == "Refinancement"
-                                ):
-                                    return True
-                    return False
+                    # Le JSON des layouts n'a PAS de cle pipelines : le
+                    # layout du pipeline porte directement son nom.
+                    return _sans_accent(lay.get("name") or "") == "Refinancement"
 
                 rl = await client.get(
                     f"{ZOHO_CRM}/settings/layouts",
@@ -411,6 +409,99 @@ async def rattacher_comptes(
                         apercu[cle] = lay.get(cle)
                 apercus.append(apercu)
             return {"action": "layouts", "nb": len(apercus), "layouts": apercus}
+
+        if action == "pipeline":
+            # Bascule BGI-001 dans le pipeline Refinancement : le deal
+            # a ete cree sans pipeline (champ non inscriptible), on lui
+            # applique le layout Refinancement puis on relit.
+            scan_params: dict = {
+                "fields": "Deal_Name,Account_Name,Pipeline,Tag",
+                "per_page": 200,
+                "page": 1,
+            }
+            bgi_id2: str | None = None
+            for _garde in range(10):
+                rd = await client.get(
+                    f"{ZOHO_CRM}/Deals", params=scan_params, headers=headers
+                )
+                if rd.status_code == 204:
+                    break
+                if rd.status_code != 200:
+                    return {
+                        "action": "pipeline",
+                        "erreur": f"HTTP {rd.status_code} / {rd.text[:200]}",
+                    }
+                corps = rd.json()
+                for d in corps.get("data", []):
+                    if _norm(d.get("Deal_Name")).startswith("BGI-001"):
+                        bgi_id2 = str(d.get("id"))
+                info = corps.get("info") or {}
+                if not info.get("more_records") or not info.get(
+                    "next_page_token"
+                ):
+                    break
+                scan_params = {
+                    "fields": "Deal_Name,Account_Name,Pipeline,Tag",
+                    "per_page": 200,
+                    "page_token": info["next_page_token"],
+                }
+            if not bgi_id2:
+                return {"action": "pipeline", "erreur": "BGI-001 introuvable"}
+            rl = await client.get(
+                f"{ZOHO_CRM}/settings/layouts",
+                params={"module": "Deals"},
+                headers=headers,
+            )
+            if rl.status_code != 200:
+                return {
+                    "action": "pipeline",
+                    "erreur": f"layouts HTTP {rl.status_code} / "
+                    + rl.text[:200],
+                }
+            layout_id2: str | None = None
+            for lay in rl.json().get("layouts", []):
+                if _sans_accent(lay.get("name") or "") == "Refinancement":
+                    layout_id2 = str(lay.get("id"))
+                    break
+            if not layout_id2:
+                return {
+                    "action": "pipeline",
+                    "erreur": "layout Refinancement introuvable",
+                }
+            rput = await client.put(
+                f"{ZOHO_CRM}/Deals/{bgi_id2}",
+                json={
+                    "data": [
+                        {
+                            "Layout": {"id": layout_id2},
+                            "Stage": "Dossier bancaire",
+                        }
+                    ]
+                },
+                headers=headers,
+            )
+            reponse: dict = {
+                "action": "pipeline",
+                "id": bgi_id2,
+                "layout": layout_id2,
+                "http": rput.status_code,
+                "corps": rput.text[:300],
+            }
+            rv = await client.get(
+                f"{ZOHO_CRM}/Deals/{bgi_id2}",
+                params={"fields": CHAMPS_FICHE},
+                headers=headers,
+            )
+            if rv.status_code == 200:
+                d = (rv.json().get("data") or [{}])[0]
+                reponse["bgi"] = {
+                    "id": str(d.get("id")),
+                    "Deal_Name": d.get("Deal_Name"),
+                    "Pipeline": d.get("Pipeline"),
+                    "Stage": d.get("Stage"),
+                    "Tag": [(t or {}).get("name") for t in (d.get("Tag") or [])],
+                }
+            return reponse
 
         if action == "verifier":
             rapport.update(await _scan_comptes(client, headers))
