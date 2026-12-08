@@ -74,8 +74,9 @@ PILOTE_BGI = {
         "Montant ESTIME marche HT (pas de devis fournisseur a ce jour) : "
         "480 000 EUR."
     ),
-    "Pipeline": "Refinancement",
-    "Tag": [{"name": "Carbon-Stop"}],
+    # Pipeline et Tag ne sont PAS inscriptibles a la creation : le
+    # pipeline se deduit du Layout (voir action pilotes), la balise
+    # Carbon-Stop est ajoutee APRES creation via add_tags.
 }
 
 
@@ -282,9 +283,50 @@ async def rattacher_comptes(
                     "id": bgi_id,
                 }
             else:
+                # Le pipeline n'est pas inscriptible a la creation
+                # (MAPPING_MISMATCH : Layout doesn't contain the
+                # Pipeline) : on recupere le layout du module Deals
+                # dont le pipeline est Refinancement et on le passe
+                # par son id. La balise Carbon-Stop, retiree du
+                # payload, est ajoutee APRES creation (repli add_tags
+                # prevu en D).
+                layout_id: str | None = None
+
+                def _a_refinancement(lay: dict) -> bool:
+                    for cle in ("pipelines", "pipeline"):
+                        val = lay.get(cle)
+                        if isinstance(val, dict):
+                            val = [val]
+                        if isinstance(val, list):
+                            for p in val:
+                                if (
+                                    _sans_accent((p or {}).get("name") or "")
+                                    == "Refinancement"
+                                ):
+                                    return True
+                    return False
+
+                rl = await client.get(
+                    f"{ZOHO_CRM}/settings/layouts",
+                    params={"module": "Deals"},
+                    headers=headers,
+                )
+                if rl.status_code == 200:
+                    for lay in rl.json().get("layouts", []):
+                        if _a_refinancement(lay):
+                            layout_id = str(lay.get("id"))
+                            break
+                    rapport["layout_refinancement"] = layout_id
+                else:
+                    rapport["layout_refinancement"] = (
+                        f"HTTP {rl.status_code} / {rl.text[:200]}"
+                    )
+                charge = dict(PILOTE_BGI)
+                if layout_id:
+                    charge["Layout"] = {"id": layout_id}
                 rc = await client.post(
                     f"{ZOHO_CRM}/Deals",
-                    json={"data": [dict(PILOTE_BGI)]},
+                    json={"data": [charge]},
                     headers=headers,
                 )
                 if rc.status_code not in (200, 201):
