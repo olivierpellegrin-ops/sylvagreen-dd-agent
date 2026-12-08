@@ -480,6 +480,11 @@ async def rattacher_comptes(
                             # layout cible ; date de clôture plausible
                             # pour un dossier bancaire en cours.
                             "Closing_Date": "2027-06-30",
+                            # MANDATORY_NOT_FOUND : Pipeline est
+                            # EXIGE dans le corps quand on change de
+                            # layout (le couple Layout+Pipeline doit
+                            # etre coherent).
+                            "Pipeline": "Refinancement",
                         }
                     ]
                 },
