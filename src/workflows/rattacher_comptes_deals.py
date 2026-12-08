@@ -86,11 +86,14 @@ async def _scan_comptes(client, headers) -> dict:
     lus = 0
     bgi = []
     lesbiansats = []
-    page = 1
-    while page < 16:
+    # Pagination v8 : au-delà des 2000 premiers enregistrements, Zoho EXIGE
+    # page_token (sinon DISCRETE_PAGINATION_LIMIT_EXCEEDED) — même logique
+    # que lireTamponZoho du back-office.
+    params: dict = {"fields": CHAMPS_COMPTES, "per_page": 200, "page": 1}
+    for _garde in range(25):
         r = await client.get(
             f"{ZOHO_CRM}/Accounts",
-            params={"fields": CHAMPS_COMPTES, "per_page": 200, "page": page},
+            params=params,
             headers=headers,
         )
         if r.status_code == 204:
@@ -121,9 +124,13 @@ async def _scan_comptes(client, headers) -> dict:
                 bgi.append(fiche)
             if "lesbats" in botte:
                 lesbiansats.append(fiche)
-        if not (body.get("info") or {}).get("more_records"):
+        info = body.get("info") or {}
+        if not info.get("more_records"):
             break
-        page += 1
+        token = info.get("next_page_token")
+        if not token:
+            break
+        params = {"fields": CHAMPS_COMPTES, "per_page": 200, "page_token": token}
     return {"nb_comptes_lus": lus, "bgi": bgi, "lesbats": lesbiansats}
 
 
