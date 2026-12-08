@@ -42,34 +42,34 @@ async def tester_refresh(
             body = t.json()
         except Exception:
             body = {"raw": t.text[:200]}
-    ok = "access_token" in body
-    resultat = {
-        "source": source,
-        "verdict": "VALIDE" if ok else "REFUSE",
-        "http": t.status_code,
-        "erreur": body.get("error"),
-        "erreur_detail": body.get("error_description"),
-        "api_domain": body.get("api_domain"),
-        "expires_in": body.get("expires_in"),
-    }
-    if ok and modules:
-        sondes = {}
-        headers = {"Authorization": "Zoho-oauthtoken " + body["access_token"]}
-        for m in modules:
-            try:
-                r = await client.get(
-                    f"{ZOHO_CRM}/{m}", params={"per_page": 1}, headers=headers
-                )
+        ok = "access_token" in body
+        resultat = {
+            "source": source,
+            "verdict": "VALIDE" if ok else "REFUSE",
+            "http": t.status_code,
+            "erreur": body.get("error"),
+            "erreur_detail": body.get("error_description"),
+            "api_domain": body.get("api_domain"),
+            "expires_in": body.get("expires_in"),
+        }
+        if ok and modules:
+            sondes = {}
+            headers = {"Authorization": "Zoho-oauthtoken " + body["access_token"]}
+            for m in modules:
                 try:
-                    rb = r.json()
-                except Exception:
-                    rb = {}
-                sondes[m] = {
-                    "http": r.status_code,
-                    "erreur_code": rb.get("code"),
-                    "message": (rb.get("message") or "")[:200] or None,
-                }
-            except Exception as e:
-                sondes[m] = {"erreur": str(e)[:200]}
-        resultat["modules"] = sondes
+                    r = await client.get(
+                        f"{ZOHO_CRM}/{m}", params={"per_page": 1}, headers=headers
+                    )
+                    try:
+                        rb = r.json()
+                    except Exception:
+                        rb = {}
+                    sondes[m] = {
+                        "http": r.status_code,
+                        "erreur_code": rb.get("code"),
+                        "message": (rb.get("message") or "")[:200] or None,
+                    }
+                except Exception as e:
+                    sondes[m] = {"erreur": str(e)[:200]}
+            resultat["modules"] = sondes
     return resultat
