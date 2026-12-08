@@ -41,6 +41,43 @@ CHAMPS_COMPTES = (
     "Billing_Street,Industry"
 )
 
+CHAMPS_FICHE = (
+    "Deal_Name,Account_Name,Stage,Type_de_produit,"
+    "Prix_d_acquisition_HT,Financeur_organismes,"
+    "Dur_e_des_loyers,Equipement_nature_et_marque,"
+    "Description,Pipeline,Tag"
+)
+
+# Affaire réelle Lesbats (pipeline Refinancement, NON balisée Carbon-Stop) :
+# renommée à l'occurrence classique (le nom actuel se termine par une
+# virgule, artefact de création).
+LES_ID = "968010000002468003"
+NOUVEAU_NOM_LES = "LES-001 — Écorceur fixe rotatif électrique 9 m"
+
+# Affaire pilote BGI (demande Olivier 08/12) : mêmes conventions que les 20
+# affaires Carbon-Stop (Type Location/Cession, durée en mois, balise).
+PILOTE_BGI = {
+    "Deal_Name": "BGI-001 — Ligne de conditionnement",
+    "Account_Name": {"id": "968010000002623007"},
+    "Stage": "Dossier bancaire",
+    "Type_de_produit": "Location/Cession",
+    "Prix_d_acquisition_HT": 480000,
+    "Dur_e_des_loyers": "84",
+    "Equipement_nature_et_marque": (
+        "Ligne de conditionnement des granulats — estimation marche, "
+        "sans devis fournisseur"
+    ),
+    "Description": (
+        "[08/12/2026] Affaire pilote BGI (back-office Gestion des "
+        "affaires) : ligne de conditionnement des granulats pour BGI "
+        "Bourgogne Granulés Industrie (SIREN 909897050, Paray-le-Monial). "
+        "Montant ESTIME marche HT (pas de devis fournisseur a ce jour) : "
+        "480 000 EUR."
+    ),
+    "Pipeline": "Refinancement",
+    "Tag": [{"name": "Carbon-Stop"}],
+}
+
 
 class RattacherComptesInput(BaseModel):
     """action="verifier" : scan complet (défaut, lecture seule).
@@ -144,7 +181,7 @@ async def rattacher_comptes(
     supprimer_ids: list[str] | None,
     ids: list[str] | None,
 ) -> dict:
-    if action not in ("verifier", "nettoyer", "lire"):
+    if action not in ("verifier", "nettoyer", "lire", "pilotes"):
         raise ValueError(f"Action inconnue : {action}")
     async with httpx.AsyncClient(timeout=60) as client:
         headers = {"Authorization": "Zoho-oauthtoken " + await _jeton(client)}
@@ -194,6 +231,119 @@ async def rattacher_comptes(
                     }
                 )
             return {"action": "lire", "deals": fiches}
+
+        if action == "pilotes":
+            # --- A. Renommage de l'affaire réelle Lesbats ---
+            r = await client.put(
+                f"{ZOHO_CRM}/Deals/{LES_ID}",
+                json={"data": [{"Deal_Name": NOUVEAU_NOM_LES}]},
+                headers=headers,
+            )
+            rapport["renommage_lesbats"] = {
+                "http": r.status_code,
+                "corps": r.text[:200],
+            }
+            # --- B. BGI-001 déjà présent ? (scan client, JAMAIS /search :
+            # délai d'indexation) ---
+            bgi_id: str | None = None
+            params_d: dict = {
+                "fields": "Deal_Name,Account_Name,Pipeline,Tag",
+                "per_page": 200,
+                "page": 1,
+            }
+            for _garde in range(10):
+                rd = await client.get(
+                    f"{ZOHO_CRM}/Deals", params=params_d, headers=headers
+                )
+                if rd.status_code == 204:
+                    break
+                if rd.status_code != 200:
+                    raise ValueError(
+                        f"Lecture des affaires refusée : "
+                        f"HTTP {rd.status_code} / {rd.text[:200]}"
+                    )
+                corps = rd.json()
+                for d in corps.get("data", []):
+                    if _norm(d.get("Deal_Name")).startswith("BGI-001"):
+                        bgi_id = str(d.get("id"))
+                info = corps.get("info") or {}
+                if not info.get("more_records") or not info.get(
+                    "next_page_token"
+                ):
+                    break
+                params_d = {
+                    "fields": "Deal_Name,Account_Name,Pipeline,Tag",
+                    "per_page": 200,
+                    "page_token": info["next_page_token"],
+                }
+            if bgi_id:
+                rapport["creation_bgi"] = {
+                    "statut": "déjà présent",
+                    "id": bgi_id,
+                }
+            else:
+                rc = await client.post(
+                    f"{ZOHO_CRM}/Deals",
+                    json={"data": [dict(PILOTE_BGI)]},
+                    headers=headers,
+                )
+                if rc.status_code not in (200, 201):
+                    raise ValueError(
+                        f"Création BGI-001 refusée : "
+                        f"HTTP {rc.status_code} / {rc.text[:400]}"
+                    )
+                corps = (rc.json().get("data") or [{}])[0]
+                if corps.get("code") != "SUCCESS":
+                    raise ValueError(f"Création BGI-001 en échec : {corps}")
+                bgi_id = str((corps.get("details") or {}).get("id") or "")
+                rapport["creation_bgi"] = {"statut": "créé", "id": bgi_id}
+            # --- C. Relecture des deux affaires (par id, pas /search) ---
+            async def fiche(did: str) -> dict:
+                rv = await client.get(
+                    f"{ZOHO_CRM}/Deals/{did}",
+                    params={"fields": CHAMPS_FICHE},
+                    headers=headers,
+                )
+                if rv.status_code != 200:
+                    return {"id": did, "erreur": f"HTTP {rv.status_code}"}
+                d = (rv.json().get("data") or [{}])[0]
+                return {
+                    "id": str(d.get("id")),
+                    "Deal_Name": d.get("Deal_Name"),
+                    "Account_Name": (d.get("Account_Name") or {}).get("name"),
+                    "account_id": str(
+                        (d.get("Account_Name") or {}).get("id") or ""
+                    ),
+                    "Stage": d.get("Stage"),
+                    "Type_de_produit": d.get("Type_de_produit"),
+                    "Prix_d_acquisition_HT": d.get("Prix_d_acquisition_HT"),
+                    "Financeur_organismes": (
+                        (d.get("Financeur_organismes") or {}).get("name")
+                    ),
+                    "Dur_e_des_loyers": d.get("Dur_e_des_loyers"),
+                    "Equipement_nature_et_marque": d.get(
+                        "Equipement_nature_et_marque"
+                    ),
+                    "Description": d.get("Description"),
+                    "Pipeline": d.get("Pipeline"),
+                    "Tag": [(t or {}).get("name") for t in (d.get("Tag") or [])],
+                }
+
+            rapport["lesbats"] = await fiche(LES_ID)
+            rapport["bgi"] = await fiche(bgi_id or "")
+            # --- D. Balise Carbon-Stop sur BGI-001 si absente (repli) ---
+            if bgi_id and "Carbon-Stop" not in (rapport["bgi"].get("Tag") or []):
+                rt = await client.post(
+                    f"{ZOHO_CRM}/Deals/{bgi_id}/actions/add_tags",
+                    json={"over_write": "false", "tags": [{"name": "Carbon-Stop"}]},
+                    headers=headers,
+                )
+                rapport["ajout_balise"] = {
+                    "http": rt.status_code,
+                    "corps": rt.text[:200],
+                }
+                rapport["bgi"] = await fiche(bgi_id)
+            return rapport
 
         if action == "verifier":
             rapport.update(await _scan_comptes(client, headers))
