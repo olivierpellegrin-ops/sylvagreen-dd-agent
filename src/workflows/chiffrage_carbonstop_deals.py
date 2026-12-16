@@ -65,7 +65,7 @@ mode : "convention" (defaut) = passe convention holding seule ;
         refacturés, capital engagé, convention holding), n'utilise les
         paramètres du workflow que comme VALEURS DE REPLI quand un champ
         est vide, recalcule toutes les grandeurs dérivées, ne réécrit que
-        les affaires divergentes, vérifie en relecture et pose la note v5
+        les affaires divergentes, vérifie en relecture et pose la note v6
         avec l'empreinte des entrées (piste d'audit). Les affaires sans
         entrées suffisantes sont listées « en attente » (étapes amont du
         pipeline), les produits autres que la location/cession sont
@@ -257,9 +257,9 @@ BASE_REMU_CAPITAL = "Montant financé"  # base commission d'entrée (valeur
 PCT_ENTREE_CAPITAL_DEF = 1.5  # repli : commission d'entrée SylvaGreen
 # Management = 1,5 % des capitaux intégrés sur l'affaire (décision du
 # 16/12/2026 au soir ; saisie par Olivier dans convention_holding)
-MOTEUR_VERSION = "chiffrage-auto-v5"
-NOTE_OFFICIELLE_V5 = (
-    "[16/12/2026] Recalcul automatique (moteur chiffrage v5, mode auto) : "
+MOTEUR_VERSION = "chiffrage-auto-v6"
+NOTE_OFFICIELLE_V6 = (
+    "[16/12/2026] Recalcul automatique (moteur chiffrage v6, mode auto) : "
     "toutes les grandeurs dérivées de l'affaire (loyer mensuel proposé, "
     "loyers mensuels de référence organisme, valeur résiduelle, montant "
     "total à payer, marge d'intérêts, TRI annuel, revenu financier année 1, "
@@ -273,9 +273,9 @@ NOTE_OFFICIELLE_V5 = (
     "à la passe suivante. Loyers intercalaires : saisis au cas par cas, "
     "jamais recalculés."
 )
-MARQUEUR_NOTE_OFFICIELLE_V5 = "Recalcul automatique (moteur chiffrage v5"
-NOTE_OFFICIELLE_V5_PARTICIPATIF = (
-    "[16/12/2026] Recalcul automatique (moteur chiffrage v5, mode auto, "
+MARQUEUR_NOTE_OFFICIELLE_V6 = "Recalcul automatique (moteur chiffrage v6"
+NOTE_OFFICIELLE_V6_PARTICIPATIF = (
+    "[16/12/2026] Recalcul automatique (moteur chiffrage v6, mode auto, "
     "prêt participatif) : mensualité constante du PP, loyers mensuels de "
     "référence organisme, intérêts totaux du PP, montant total à payer, "
     "marge d'intérêts (écart des flux client / organisme), commission, "
@@ -289,8 +289,8 @@ NOTE_OFFICIELLE_V5_PARTICIPATIF = (
     "le recalcul automatique des grandeurs dérivées à la passe suivante."
 )
 # --- Prise de capital (R4, 16/12/2026) : champs « ... de PdC » d'Olivier ---
-NOTE_OFFICIELLE_V5_CAPITAL = (
-    "[16/12/2026] Recalcul automatique (moteur chiffrage v5, mode auto, "
+NOTE_OFFICIELLE_V6_CAPITAL = (
+    "[16/12/2026] Recalcul automatique (moteur chiffrage v6, mode auto, "
     "prise de capital) : valeur de sortie cible de PdC, plus-value "
     "attendue de PdC, commission d'entrée (1,5 % des capitaux intégrés "
     "sur l'affaire, base « Montant financé », encaissée à l'intégration "
@@ -344,6 +344,7 @@ class ChiffrageInput(BaseModel):
     pct_frais_refactures: float = PCT_FRAIS_REFACTURES_TEST
     part_capital_engage_pct: float = PART_CAPITAL_ENGAGE_TEST
     pct_entree_capital: float = PCT_ENTREE_CAPITAL_DEF
+    echeanciers: bool = True  # R5 : pièces jointes ECH- (audit interne)
 
 
 class Zoho:
@@ -1426,7 +1427,7 @@ def _chiffrage_auto_participatif(rapport: dict, zoho: Zoho, d: dict, a: dict,
                                  disponibles: set, champs_iter: str) -> None:
     """Passe de recalcul auto d'une affaire PRÊT PARTICIPATIF (R3, 16/12) :
     mêmes règles d'or que le crédit-bail (entrées déjà stockées jamais
-    réécrites, % dérivés à 2 décimales, note v5 + empreinte des entrées,
+    réécrites, % dérivés à 2 décimales, note v6 + empreinte des entrées,
     vérification en relecture), formules spécifiques : mensualités
     constantes après un éventuel différé, pas de valeur résiduelle, marge
     = écart des flux client / organisme."""
@@ -1524,7 +1525,7 @@ def _chiffrage_auto_participatif(rapport: dict, zoho: Zoho, d: dict, a: dict,
     if defauts:
         a["defauts_utilises"] = defauts
     desc = str(d.get("Description") or "")
-    note_prete = (MARQUEUR_NOTE_OFFICIELLE_V5 in desc
+    note_prete = (MARQUEUR_NOTE_OFFICIELLE_V6 in desc
                   and f"empreinte={empreinte}" in desc)
     divergents = {k: v for k, v in cible.items()
                   if not _egal(d.get(k), v)}
@@ -1534,7 +1535,7 @@ def _chiffrage_auto_participatif(rapport: dict, zoho: Zoho, d: dict, a: dict,
         return
     a["action"] = "recalcul prévu : " + ",".join(
         list(divergents)
-        + ([] if note_prete else ["Description(note v5 + empreinte)"]))
+        + ([] if note_prete else ["Description(note v6 + empreinte)"]))
     if dry_run:
         return
     payload = {"id": d["id"]}
@@ -1547,7 +1548,7 @@ def _chiffrage_auto_participatif(rapport: dict, zoho: Zoho, d: dict, a: dict,
                      .replace(NOTE_OFFICIELLE_V2, "")
                      .replace(NOTE_OFFICIELLE_V3, "")).strip()
     desc_nettoyee = _retirer_note_auto(desc_nettoyee)
-    note = (NOTE_OFFICIELLE_V5_PARTICIPATIF
+    note = (NOTE_OFFICIELLE_V6_PARTICIPATIF
             + f"\nEmpreinte des entrées (moteur {MOTEUR_VERSION}) : "
             f"empreinte={empreinte} ; recalcul automatique du {aujourdhui}.")
     payload["Description"] = (desc_nettoyee
@@ -1579,9 +1580,9 @@ def _chiffrage_auto_participatif(rapport: dict, zoho: Zoho, d: dict, a: dict,
     ecarts = [k for k, v in cible.items()
               if not _egal(fiche.get(k), v)]
     desc_apres = str(fiche.get("Description") or "")
-    if (MARQUEUR_NOTE_OFFICIELLE_V5 not in desc_apres
+    if (MARQUEUR_NOTE_OFFICIELLE_V6 not in desc_apres
             or f"empreinte={empreinte}" not in desc_apres):
-        ecarts.append("note v5/empreinte")
+        ecarts.append("note v6/empreinte")
     if fiche.get("Pipeline") != PIPELINE:
         ecarts.append("pipeline")
     if not _a_la_balise(fiche):
@@ -1608,7 +1609,7 @@ def _chiffrage_auto_capital(rapport: dict, zoho: Zoho, d: dict, a: dict,
                             champs_iter: str) -> None:
     """Passe de recalcul auto d'une affaire PRISE DE CAPITAL (R4, v5,
     16/12 au soir) : champs « ... de PdC » créés par Olivier en interface.
-    Mêmes règles d'or (entrées jamais réécrites, note v5 + empreinte,
+    Mêmes règles d'or (entrées jamais réécrites, note v6 + empreinte,
     vérification en relecture). COMMISSION D'ENTRÉE (décision d'Olivier
     du 16/12 au soir) : Amount = convention_holding % du montant levé
     (repli 1,5 %), base « Montant financé », encaissée à l'intégration
@@ -1677,7 +1678,7 @@ def _chiffrage_auto_capital(rapport: dict, zoho: Zoho, d: dict, a: dict,
     if defauts:
         a["defauts_utilises"] = defauts
     desc = str(d.get("Description") or "")
-    note_prete = (MARQUEUR_NOTE_OFFICIELLE_V5 in desc
+    note_prete = (MARQUEUR_NOTE_OFFICIELLE_V6 in desc
                   and f"empreinte={empreinte}" in desc)
     divergents = {k: v for k, v in cible.items()
                   if not _egal(d.get(k), v)}
@@ -1687,7 +1688,7 @@ def _chiffrage_auto_capital(rapport: dict, zoho: Zoho, d: dict, a: dict,
         return
     a["action"] = "recalcul prévu : " + ",".join(
         list(divergents)
-        + ([] if note_prete else ["Description(note v5 + empreinte)"]))
+        + ([] if note_prete else ["Description(note v6 + empreinte)"]))
     if dry_run:
         return
     payload = {"id": d["id"]}
@@ -1700,7 +1701,7 @@ def _chiffrage_auto_capital(rapport: dict, zoho: Zoho, d: dict, a: dict,
                      .replace(NOTE_OFFICIELLE_V2, "")
                      .replace(NOTE_OFFICIELLE_V3, "")).strip()
     desc_nettoyee = _retirer_note_auto(desc_nettoyee)
-    note = (NOTE_OFFICIELLE_V5_CAPITAL
+    note = (NOTE_OFFICIELLE_V6_CAPITAL
             + f"\nEmpreinte des entrées (moteur {MOTEUR_VERSION}) : "
             f"empreinte={empreinte} ; recalcul automatique du {aujourdhui}.")
     payload["Description"] = (desc_nettoyee
@@ -1732,9 +1733,9 @@ def _chiffrage_auto_capital(rapport: dict, zoho: Zoho, d: dict, a: dict,
     ecarts = [k for k, v in cible.items()
               if not _egal(fiche.get(k), v)]
     desc_apres = str(fiche.get("Description") or "")
-    if (MARQUEUR_NOTE_OFFICIELLE_V5 not in desc_apres
+    if (MARQUEUR_NOTE_OFFICIELLE_V6 not in desc_apres
             or f"empreinte={empreinte}" not in desc_apres):
-        ecarts.append("note v5/empreinte")
+        ecarts.append("note v6/empreinte")
     if fiche.get("Pipeline") != PIPELINE:
         ecarts.append("pipeline")
     if not _a_la_balise(fiche):
@@ -1753,11 +1754,284 @@ def _chiffrage_auto_capital(rapport: dict, zoho: Zoho, d: dict, a: dict,
             f"{nom} non conforme : {ecarts}")
 
 
+# --- R5 : échéanciers d'amortissement en pièces jointes (16/12/2026) ---
+
+def _fmt_eur(v) -> str:
+    """Montant au format français : 1 234 567,89 (sans symbole)."""
+    if v is None:
+        return "—"
+    s = f"{float(v):,.2f}".replace(",", " ").replace(".", ",")
+    return s
+
+
+def _fmt_pct(v) -> str:
+    if v is None:
+        return "—"
+    return f"{float(v):.2f}".replace(".", ",") + " %"
+
+
+def _tableau_amortissement(base: float, loyer: float, taux_pct: float,
+                           mois: int) -> list:
+    """Échéancier d'amortissement complet d'un crédit-bail (modèle
+    officiel D2, cohérent avec _interets_annee_1) : une ligne par
+    échéance (intérêts, amortissement, encours restant) sur la base
+    amortissable (montant − VR actualisée). La VR se paie en sus au
+    terme et figure en ligne finale séparée du document."""
+    tm = taux_pct / 100.0 / 12.0
+    encours = float(base)
+    lignes = []
+    for n in range(1, mois + 1):
+        interet = encours * tm
+        amort = loyer - interet
+        encours = max(0.0, encours - amort)
+        lignes.append({"n": n, "loyer": loyer,
+                       "interets": round(interet, 2),
+                       "amortissement": round(amort, 2),
+                       "reste_du": round(encours, 2)})
+    return lignes
+
+
+def _libelles_echeances(depart: str, mois: int) -> list:
+    """Libellé de chaque échéance : dates AAAA-MM-JJ décalées d'un mois
+    depuis la date de départ (blocage des fonds ou accord), jour calé
+    sur le jour de départ ; sans date de départ, mois relatifs M+1."""
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(depart or ""))
+    if not m:
+        return [f"M+{n}" for n in range(1, mois + 1)]
+    an, mo, jo = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    libelles = []
+    for n in range(1, mois + 1):
+        t = (an * 12 + mo - 1) + n
+        an2, mo2 = divmod(t, 12)
+        mo2 += 1
+        jours = [31, 29 if an2 % 4 == 0 and (an2 % 100 != 0
+                 or an2 % 400 == 0) else 28, 31, 30, 31, 30,
+                31, 31, 30, 31, 30, 31][mo2 - 1]
+        libelles.append(f"{an2:04d}-{mo2:02d}-{min(jo, jours):02d}")
+    return libelles
+
+
+def _code_affaire(nom: str) -> str:
+    """Code court d'une affaire (ex. MUT-001) extrait de son nom ; repli :
+    slug du nom."""
+    m = re.search(r"\b([A-Z]{2,4}-\d{2,4})\b", str(nom or ""))
+    if m:
+        return m.group(1)
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", str(nom or "affaire")).strip("-")
+    return slug[:24] or "affaire"
+
+
+def _lister_pieces(zoho: Zoho, deal_id: str):
+    """Noms des pièces jointes d'une affaire, ou None si la lecture
+    échoue (on ne doit JAMAIS deviner : sans liste fiable, aucune pièce
+    n'est posée, pour éviter tout doublon)."""
+    for champs in ("File_Name,Id,Size", "File_Name"):
+        r = zoho.req("GET", f"/Deals/{deal_id}/Attachments",
+                     params={"fields": champs})
+        if r.status_code == 204:
+            return []
+        if r.status_code != 200:
+            continue
+        return [str(p.get("File_Name") or "") for p in r.json().get("data", [])]
+    return None
+
+
+def _html_echeancier(nom_affaire: str, code: str, empreinte: str,
+                     aujourdhui: str, entrees: dict, c: dict,
+                     lignes_client: list, lignes_org: list,
+                     libelles: list, vr: float, duree: int) -> str:
+    """Document interne d'audit (4 pages A4) : hypothèses/entrées,
+    échéancier client, échéancier organisme, synthèse interne. Jamais
+    remis au client (la règle « aucun total dans l'offre client » reste
+    inchangée ; l'annexe B client relève du futur generer_devis)."""
+    def tab_ech(titre: str, lignes: list, taux: float) -> str:
+        corps = "".join(
+            f"<tr><td>{l['n']}</td><td>{libelles[l['n'] - 1]}</td>"
+            f"<td class='d'>{_fmt_eur(l['loyer'])}</td>"
+            f"<td class='d'>{_fmt_eur(l['interets'])}</td>"
+            f"<td class='d'>{_fmt_eur(l['amortissement'])}</td>"
+            f"<td class='d'>{_fmt_eur(l['reste_du'])}</td></tr>"
+            for l in lignes)
+        return (
+            f"<div class='page'><h2>{titre}</h2>"
+            f"<p class='sous'>Taux nominal : {_fmt_pct(taux)} — "
+            f"{duree} loyers mensuels — loyer fixe "
+            f"{_fmt_eur(lignes[0]['loyer'] if lignes else 0)} si redevable</p>"
+            "<table><tr><th>N°</th><th>Échéance</th><th>Loyer</th>"
+            "<th>Intérêts</th><th>Amortissement</th>"
+            "<th>Encours après</th></tr>"
+            f"{corps}"
+            f"<tr class='fin'><td colspan='5'>Option de cession au terme "
+            f"(payée en sus de la dernière échéance)</td>"
+            f"<td class='d'>{_fmt_eur(vr)}</td></tr></table></div>")
+
+    lignes_e = "".join(
+        f"<tr><td>{lib}</td><td class='d'>{val}</td></tr>" for lib, val in (
+            ("Affaire", f"{nom_affaire} (code {code})"),
+            ("Produit", "Location/Cession (crédit-bail)"),
+            ("Montant à financer", _fmt_eur(entrees.get("montant")) + " €"),
+            ("Durée des loyers", f"{entrees.get('duree')} mois"),
+            ("Taux nominal client", _fmt_pct(entrees.get("taux_client"))),
+            ("Taux de refinancement organisme",
+             _fmt_pct(entrees.get("taux_refi"))),
+            ("% VR fixé", _fmt_pct(entrees.get("vr_fix_pct"))),
+            ("Frais organisme (% du montant)",
+             _fmt_pct(entrees.get("pct_frais"))),
+            ("Frais refacturés client (% du montant)",
+             _fmt_pct(entrees.get("pct_frais_refact"))),
+            ("Capital engagé holding (% du montant)",
+             _fmt_pct(entrees.get("part_capital_pct"))),
+            ("Convention holding (% de la marge)",
+             _fmt_pct(entrees.get("pct_convention")))))
+    lignes_d = "".join(
+        f"<tr><td>{lib}</td><td class='d'>{val}</td></tr>" for lib, val in (
+            ("Loyer mensuel client", _fmt_eur(c.get("loyer_client")) + " €"),
+            ("Loyer mensuel organisme de référence",
+             _fmt_eur(c.get("loyer_org")) + " €"),
+            ("Valeur résiduelle (option de cession)",
+             _fmt_eur(c.get("vr")) + " €"),
+            ("Marge d'intérêts totale", _fmt_eur(c.get("marge_interets")) + " €"),
+            ("Commission (Amount)", _fmt_eur(c.get("commission")) + " €"),
+            ("TRI sur capital engagé", _fmt_pct(c.get("tri_capital_engage"))),
+            ("TRI annuel (marge / montant)",
+             _fmt_pct(c.get("tri_annuel_pct")))))
+    return f"""<!DOCTYPE html><html><head><meta charset='utf-8'>
+<style>
+@page {{ size: A4; margin: 16mm 14mm 18mm; }}
+body {{ font-family: 'DejaVu Sans', sans-serif; font-size: 9pt; color: #222; }}
+.page {{ page-break-after: always; }}
+.page:last-child {{ page-break-after: auto; }}
+h1 {{ font-size: 14pt; margin: 0 0 2mm; }}
+h2 {{ font-size: 12pt; margin: 0 0 2mm; }}
+.sous {{ color: #555; margin: 0 0 3mm; font-size: 8.5pt; }}
+table {{ width: 100%; border-collapse: collapse; margin-bottom: 4mm; }}
+th, td {{ border: 0.4pt solid #999; padding: 1.4mm 2mm; text-align: left; }}
+th {{ background: #eee; font-size: 8pt; }}
+td.d {{ text-align: right; }}
+tr.fin td {{ background: #f4f4f4; font-weight: bold; }}
+.interne {{ border: 0.8pt solid #444; background: #f8f8f8; padding: 2mm;
+            font-size: 8.5pt; margin-bottom: 3mm; }}
+</style></head><body>
+<div class='page'><h1>Échéancier d'amortissement — {nom_affaire}</h1>
+<p class='sous'>SylvaGreen — document interne d'audit (AMF), jamais remis
+au client — code {code} — généré le {aujourdhui} par le moteur
+{MOTEUR_VERSION} — empreinte des entrées : {empreinte}</p>
+<div class='interne'>Usage interne SylvaGreen uniquement. Loyers
+d'avancement (intercalaires) : hors périmètre du chiffrage, saisis au cas
+par cas. Ce document archive le détail du calcul justifiant les grandeurs
+déposées dans le CRM à cette version des entrées.</div>
+<h2>Hypothèses (entrées du chiffrage)</h2><table>{lignes_e}</table>
+<h2>Valeurs dérivées déposées dans le CRM</h2>
+<p class='sous'>Vérifiées en relecture à la passe de recalcul (0 écart
+exigé avant dépôt de ce document).</p><table>{lignes_d}</table></div>
+{tab_ech("Échéancier client (loyers payés par le client)", lignes_client,
+         float(entrees.get("taux_client") or 0))}
+{tab_ech("Échéancier organisme de financement (loyers de référence)",
+         lignes_org, float(entrees.get("taux_refi") or 0))}
+<div class='page'><h2>Synthèse interne (usage SylvaGreen)</h2>
+<table>{"".join(
+        f"<tr><td>{lib}</td><td class='d'>{val}</td></tr>" for lib, val in (
+            ("Total des loyers client",
+             _fmt_eur(c.get("total_loyers")) + " €"),
+            ("Total des loyers organisme",
+             _fmt_eur(round(float(c.get("loyer_org") or 0) * duree, 2)) + " €"),
+            ("Marge d'intérêts (écart des flux)",
+             _fmt_eur(c.get("marge_interets")) + " €"),
+            ("Frais de dossier organisme",
+             _fmt_eur(c.get("frais_dossier")) + " €"),
+            ("Frais refacturés au client",
+             _fmt_eur(c.get("frais_refactures")) + " €"),
+            ("Majoration de frais (revenu holding)",
+             _fmt_eur(c.get("revenu_frais")) + " €"),
+            ("Commission (convention holding)",
+             _fmt_eur(c.get("commission")) + " €"),
+            ("Capital engagé holding",
+             _fmt_eur(c.get("capital_engage")) + " €"),
+            ("TRI sur capital engagé",
+             _fmt_pct(c.get("tri_capital_engage"))),
+            ("Montant total à payer (loyers + VR + frais refacturés)",
+             _fmt_eur(c.get("montant_total_payer")) + " €")))}</table>
+<div class='interne'>Empreinte des entrées : {empreinte} — moteur
+{MOTEUR_VERSION} — génération {aujourdhui}. Ce récapitulatif ne figure
+JAMAIS dans un document client (règle : aucun total ni coût global dans
+l'offre).</div></div>
+</body></html>"""
+
+
+def _gerer_echeancier(rapport: dict, zoho: Zoho, d: dict, a: dict,
+                      out: dict, empreinte: str, c: dict, entrees: dict,
+                      aujourdhui: str, dry_run: bool) -> None:
+    """Vérifie/pose la pièce jointe ECH- de l'empreinte courante d'une
+    affaire crédit-bail (R5). Une pièce PAR VERSION d'entrées : jamais
+    remplacée ni supprimée (piste d'audit AMF). Sans liste de pièces
+    fiable, rien n'est posé (anti-doublon)."""
+    if not empreinte:
+        return
+    nom_affaire = str(d.get("Deal_Name") or "")
+    code = _code_affaire(nom_affaire)
+    suffixe = f"_{empreinte}.pdf"
+    noms = _lister_pieces(zoho, d["id"])
+    if noms is None:
+        a["echeancier"] = "non vérifiable (lecture des pièces en échec)"
+        rapport["avertissements"].append(
+            f"{nom_affaire} : lecture des pièces jointes impossible, "
+            "échéancier non vérifié")
+        return
+    for n in noms:
+        if n.startswith("ECH-") and n.endswith(suffixe):
+            a["echeancier"] = f"existant ({n})"
+            out["nb_echeanciers_existants"] = \
+                out.get("nb_echeanciers_existants", 0) + 1
+            return
+    if dry_run:
+        a["echeancier"] = "prévu (ECH-" + code + "_" + empreinte + ".pdf)"
+        out["nb_echeanciers_prevus"] = out.get("nb_echeanciers_prevus", 0) + 1
+        return
+    montant = float(entrees.get("montant") or 0)
+    duree = int(entrees.get("duree") or 0)
+    vr = float(c.get("vr") or 0)
+    libelles = _libelles_echeances(
+        d.get("Date_de_d_blocage_des_fonds") or d.get("Date_de_l_accord"),
+        duree)
+    lignes_client = _tableau_amortissement(
+        c.get("base_amortissable") or montant, c.get("loyer_client") or 0,
+        float(entrees.get("taux_client") or 0), duree)
+    lignes_org = _tableau_amortissement(
+        c.get("base_amortissable") or montant, c.get("loyer_org") or 0,
+        float(entrees.get("taux_refi") or 0), duree)
+    html = _html_echeancier(nom_affaire, code, empreinte, aujourdhui,
+                            entrees, c, lignes_client, lignes_org,
+                            libelles, vr, duree)
+    from weasyprint import HTML
+    pdf = HTML(string=html).write_pdf()
+    nom_fichier = f"ECH-{code}_{aujourdhui.replace('-', '')}_{empreinte}.pdf"
+    r = zoho.req("POST", f"/Deals/{d['id']}/Attachments",
+                 files={"file": (nom_fichier, pdf, "application/pdf")})
+    pose = (r.status_code in (200, 201)
+            and r.json().get("data", [{}])[0].get("code") == "SUCCESS")
+    if not pose:
+        a["echeancier"] = f"refusé (HTTP {r.status_code})"
+        rapport["avertissements"].append(
+            f"{nom_affaire} : dépôt échéancier refusé "
+            f"HTTP {r.status_code} : {r.text[:200]}")
+        return
+    noms_apres = _lister_pieces(zoho, d["id"])
+    if noms_apres is None or nom_fichier not in (noms_apres or []):
+        a["echeancier"] = "posé mais non confirmé en relecture"
+        rapport["avertissements"].append(
+            f"{nom_affaire} : échéancier {nom_fichier} non confirmé "
+            "en relecture")
+        return
+    a["echeancier"] = f"posé ({nom_fichier}, {len(pdf)} octets)"
+    out["nb_echeanciers_poses"] = out.get("nb_echeanciers_poses", 0) + 1
+
+
 def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
                     taux_refi_def: float, vr_fix_def: float,
                     pct_conv_def: float, frais_org_def: float,
                     frais_refact_def: float, part_cap_def: float,
-                    pct_entree_cap_def: float) -> dict:
+                    pct_entree_cap_def: float,
+                    echeanciers: bool = True) -> dict:
     """Passe de RECALCUL AUTOMATIQUE (mode « auto », 16/12/2026).
 
     Chaque affaire balisée « Carbon-Stop » du pipeline Refinancement est
@@ -1767,14 +2041,19 @@ def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
     (grille REP- à l'étape Accord organisme, frais, capital engagé,
     convention) se reflète automatiquement : la passe ne réécrit que les
     affaires dont une grandeur dérivée diverge, vérifie TOUT en relecture
-    et pose la note v5 avec l'empreinte des entrées (piste d'audit AMF).
+    et pose la note v6 avec l'empreinte des entrées (piste d'audit AMF).
     Les affaires sans entrées suffisantes sont listées « en attente »
     (étapes amont du pipeline), jamais en erreur ; le prêt participatif
     et la prise de capital sont chiffrés par leurs moteurs dédiés
     (R3/R4, champs « du PP » / « de PdC »), seuls les autres produits
-    sont listés « produit non couvert »."""
+    sont listés « produit non couvert ». Pour chaque affaire
+    crédit-bail traitée avec succès, la passe dépose aussi la pièce
+    jointe ECH- de son échéancier d'amortissement (R5, une pièce par
+    version d'empreinte, jamais remplacée) si echeanciers=True."""
     out = {"affaires": [], "nb": 0, "nb_recalculees": 0, "nb_inchangees": 0,
            "nb_en_attente": 0, "nb_produit_non_couvert": 0,
+           "nb_echeanciers_poses": 0, "nb_echeanciers_existants": 0,
+           "nb_echeanciers_prevus": 0,
            "valeurs_defaut_utilisees": {},
            "parametres_defaut": {"taux_refinancement": taux_refi_def,
                                  "vr_fix_pct": vr_fix_def,
@@ -1806,7 +2085,8 @@ def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
                    + ",Valorisation_d_entr_e_de_PdC,Dur_e_avant_sortie_de_PdC"
                    + ",TRI_vis_de_PdC,Mode_de_sortie_de_PdC"
                    + ",Valeur_de_sortie_cible_de_PdC"
-                   + ",Plus_value_attendu_de_PdC")
+                   + ",Plus_value_attendu_de_PdC"
+                   + ",Date_de_d_blocage_des_fonds,Date_de_l_accord")
     champs_iter = ",".join(c for c in champs_auto.split(",")
                            if c in disponibles)
     aujourdhui = str(date.today())
@@ -1951,18 +2231,26 @@ def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
         if defauts:
             a["defauts_utilises"] = defauts
         desc = str(d.get("Description") or "")
-        note_prete = (MARQUEUR_NOTE_OFFICIELLE_V5 in desc
+        note_prete = (MARQUEUR_NOTE_OFFICIELLE_V6 in desc
                       and f"empreinte={empreinte}" in desc)
         divergents = {k: v for k, v in cible.items()
                       if not _egal(d.get(k), v)}
         if not divergents and note_prete:
             a["action"] = "déjà conforme (aucune entrée n'a changé)"
             out["nb_inchangees"] += 1
+            if echeanciers:
+                _gerer_echeancier(rapport, zoho, d, a, out, empreinte, c,
+                                  a["entrees_effectives"], aujourdhui,
+                                  dry_run)
             continue
         a["action"] = "recalcul prévu : " + ",".join(
             list(divergents)
-            + ([] if note_prete else ["Description(note v5 + empreinte)"]))
+            + ([] if note_prete else ["Description(note v6 + empreinte)"]))
         if dry_run:
+            if echeanciers:
+                _gerer_echeancier(rapport, zoho, d, a, out, empreinte, c,
+                                  a["entrees_effectives"], aujourdhui,
+                                  dry_run)
             continue
         payload = {"id": d["id"]}
         payload.update(cible)
@@ -1974,7 +2262,7 @@ def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
                          .replace(NOTE_OFFICIELLE_V2, "")
                          .replace(NOTE_OFFICIELLE_V3, "")).strip()
         desc_nettoyee = _retirer_note_auto(desc_nettoyee)
-        note = (NOTE_OFFICIELLE_V5
+        note = (NOTE_OFFICIELLE_V6
                 + f"\nEmpreinte des entrées (moteur {MOTEUR_VERSION}) : "
                 f"empreinte={empreinte} ; recalcul automatique du {aujourdhui}.")
         payload["Description"] = (desc_nettoyee
@@ -2006,9 +2294,9 @@ def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
         ecarts = [k for k, v in cible.items()
                   if not _egal(fiche.get(k), v)]
         desc_apres = str(fiche.get("Description") or "")
-        if (MARQUEUR_NOTE_OFFICIELLE_V5 not in desc_apres
+        if (MARQUEUR_NOTE_OFFICIELLE_V6 not in desc_apres
                 or f"empreinte={empreinte}" not in desc_apres):
-            ecarts.append("note v5/empreinte")
+            ecarts.append("note v6/empreinte")
         if fiche.get("Pipeline") != PIPELINE:
             ecarts.append("pipeline")
         if not _a_la_balise(fiche):
@@ -2029,6 +2317,10 @@ def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
         if ecarts:
             rapport["avertissements"].append(
                 f"{nom} non conforme : {ecarts}")
+        elif echeanciers:
+            _gerer_echeancier(rapport, zoho, d, a, out, empreinte, c,
+                              a["entrees_effectives"], aujourdhui,
+                              dry_run)
     return out
 
 
@@ -2148,7 +2440,8 @@ async def chiffrer(dry_run: bool, mode: str = "convention",
                    frais_org: float = PCT_FRAIS_ORGANISME_TEST,
                    frais_refact: float = PCT_FRAIS_REFACTURES_TEST,
                    part_cap: float = PART_CAPITAL_ENGAGE_TEST,
-                   pct_entree_capital: float = PCT_ENTREE_CAPITAL_DEF
+                   pct_entree_capital: float = PCT_ENTREE_CAPITAL_DEF,
+                   echeanciers: bool = True
                    ) -> dict:
     data = json.loads((Path(__file__).parent / "carbonstop_deals.json").read_text(encoding="utf-8"))
     zoho = Zoho()
@@ -2187,7 +2480,8 @@ async def chiffrer(dry_run: bool, mode: str = "convention",
             rapport, zoho, dry_run, taux_refi_def=taux_refi,
             vr_fix_def=vr_fix, pct_conv_def=pct_conv,
             frais_org_def=frais_org, frais_refact_def=frais_refact,
-            part_cap_def=part_cap, pct_entree_cap_def=pct_entree_capital)
+            part_cap_def=part_cap, pct_entree_cap_def=pct_entree_capital,
+            echeanciers=echeanciers)
         return rapport
 
     if mode == "officiel":
@@ -2374,7 +2668,11 @@ async def chiffrer(dry_run: bool, mode: str = "convention",
                           "capital (R4 v5, champs de PdC, commission "
                           "d'entree = 1,5 % des capitaux integres, base "
                           "Montant finance, TRI sur capital engage non "
-                          "annualise).",
+                          "annualise). R5 v6 : echeancier d'amortissement "
+                          "en piece jointe ECH- par affaire credit-bail "
+                          "(document interne d'audit AMF, 4 pages, une "
+                          "piece par version d'empreinte, jamais "
+                          "remplacee) ; desactive si echeanciers=false.",
 )
 class ChiffrageCarbonStopWorkflow:
     @workflows.workflow.entrypoint
@@ -2386,4 +2684,5 @@ class ChiffrageCarbonStopWorkflow:
                               frais_org=input.pct_frais_organisme,
                               frais_refact=input.pct_frais_refactures,
                               part_cap=input.part_capital_engage_pct,
-                              pct_entree_capital=input.pct_entree_capital)
+                              pct_entree_capital=input.pct_entree_capital,
+                              echeanciers=input.echeanciers)
