@@ -1418,7 +1418,7 @@ def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
             "Frais_de_dossier": c["frais_dossier"],
             "Frais_refactur_s_client": c["frais_refactures"],
             "Capital_engag_holding": c["capital_engage"],
-            "TRI_capital_engag": c["tri_capital_engag"],
+            "TRI_capital_engag": c["tri_capital_engage"],
         }
         # ne porter que les champs réels du module (PUT SUCCESS silencieux)
         cible = {k: v for k, v in cible.items() if k in disponibles}
