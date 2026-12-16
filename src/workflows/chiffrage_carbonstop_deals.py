@@ -186,7 +186,7 @@ CHAMPS_A_CREER = [
      "data_type": "percent"},
     {"field_label": "Différé (mois)", "api_name": "Diff_re",
      "data_type": "bigint"},
-    {"field_label": "Mensualité constante", "api_name": "Mensualit__constante",
+    {"field_label": "Mensualité constante", "api_name": "Mensualite_constante",
      "data_type": "currency"},
     {"field_label": "Intérêts totaux", "api_name": "Int_r_ts_totaux",
      "data_type": "currency"},
@@ -1455,7 +1455,7 @@ def _chiffrage_auto_participatif(rapport: dict, zoho: Zoho, d: dict, a: dict,
                               pct_conv, pct_frais, pct_frais_refact, part_cap)
     cible = {
         "Taux_de_refinancement": taux_refi,
-        "Mensualit__constante": c["mensualite_client"],
+        "Mensualite_constante": c["mensualite_client"],
         "Loyers_mensuels_de_r_f_rence": c["mensualite_org"],
         "Int_r_ts_totaux": c["interets_totaux"],
         "Montant_Total_payer": c["montant_total_payer"],
@@ -1548,7 +1548,7 @@ def _chiffrage_auto_participatif(rapport: dict, zoho: Zoho, d: dict, a: dict,
         ecarts.append("balise")
     a["verification"] = {
         "etape": fiche.get("Stage"),
-        "mensualite_constante": fiche.get("Mensualit__constante"),
+        "mensualite_constante": fiche.get("Mensualite_constante"),
         "mensualite_organisme": fiche.get("Loyers_mensuels_de_r_f_rence"),
         "interets_totaux": fiche.get("Int_r_ts_totaux"),
         "montant_total_a_payer": fiche.get("Montant_Total_payer"),
@@ -1601,7 +1601,7 @@ def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
     disponibles = _api_names_existants(zoho)
     champs_auto = (CHAMPS_OFFICIEL + ",Type_de_produit,Loyers_intercalaires"
                    + ",Montant_du_pr_t,Dur_e_du_pr_t,Taux_nominal_du_pr_t"
-                   + ",Diff_re,Mensualit__constante,Int_r_ts_totaux")
+                   + ",Diff_re,Mensualite_constante,Int_r_ts_totaux")
     champs_iter = ",".join(c for c in champs_auto.split(",")
                            if c in disponibles)
     aujourdhui = str(date.today())
