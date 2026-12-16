@@ -177,6 +177,19 @@ CHAMPS_A_CREER = [
      "data_type": "percent"},
     {"field_label": "Frais refacturés client", "api_name": "Frais_refactur_s_client",
      "data_type": "currency"},
+    # --- prêt participatif (R3, feu vert Olivier 16/12) ---
+    {"field_label": "Montant du prêt", "api_name": "Montant_du_pr_t",
+     "data_type": "currency"},
+    {"field_label": "Durée du prêt (mois)", "api_name": "Dur_e_du_pr_t",
+     "data_type": "bigint"},
+    {"field_label": "Taux nominal du prêt", "api_name": "Taux_nominal_du_pr_t",
+     "data_type": "percent"},
+    {"field_label": "Différé (mois)", "api_name": "Diff_re",
+     "data_type": "bigint"},
+    {"field_label": "Mensualité constante", "api_name": "Mensualit__constante",
+     "data_type": "currency"},
+    {"field_label": "Intérêts totaux", "api_name": "Int_r_ts_totaux",
+     "data_type": "currency"},
 ]
 
 NOTE_OFFICIELLE = (
@@ -246,7 +259,8 @@ MARQUEUR_NOTE_OFFICIELLE_V3 = "frais de dossier organisme refacturés"
 # engagé, convention) déclenche le recalcul des grandeurs dérivées à la
 # passe suivante, sans jamais toucher aux entrées ni à l'étape.
 PRODUIT_CB = "Location/Cession"   # produit chiffré par le moteur crédit-bail
-MOTEUR_VERSION = "chiffrage-auto-v2"
+PRODUIT_PARTICIPATIF = "Prêt participatif"  # moteur participatif (R3, 16/12)
+MOTEUR_VERSION = "chiffrage-auto-v3"
 NOTE_OFFICIELLE_V4 = (
     "[16/12/2026] Recalcul automatique (moteur chiffrage v4, mode auto) : "
     "toutes les grandeurs dérivées de l'affaire (loyer mensuel proposé, "
@@ -263,6 +277,20 @@ NOTE_OFFICIELLE_V4 = (
     "jamais recalculés."
 )
 MARQUEUR_NOTE_OFFICIELLE_V4 = "Recalcul automatique (moteur chiffrage v4"
+NOTE_OFFICIELLE_V4_PARTICIPATIF = (
+    "[16/12/2026] Recalcul automatique (moteur chiffrage v4, mode auto, "
+    "prêt participatif) : mensualité constante, loyers mensuels de "
+    "référence organisme, intérêts totaux, montant total à payer, marge "
+    "d'intérêts (écart des flux client / organisme), commission, TRI et "
+    "TRI sur capital engagé sont recalculés depuis les champs d'entrée de "
+    "l'affaire (montant du prêt, durée du prêt, différé, taux nominal du "
+    "prêt, taux de refinancement, frais de dossier organisme, frais "
+    "refacturés client, capital engagé holding, convention holding). "
+    "Pendant le différé, seuls les intérêts sont payés ; puis mensualités "
+    "constantes sur la durée restante (pas de valeur résiduelle). Toute "
+    "mise à jour d'un champ d'entrée entraîne le recalcul automatique des "
+    "grandeurs dérivées à la passe suivante."
+)
 
 CHAMPS_OFFICIEL = (
     "Deal_Name,Tag,Pipeline,Stage,Montant_financer,Dur_e_des_loyers,"
@@ -486,6 +514,72 @@ def _calculs_officiels(montant: float, duree: int, taux_client: float,
         "tri_capital_engage": tri_capital_engage,
         "tri_annuel_pct": round(marge / montant / ans * 100.0, 2),
         "revenu_financier_an1": _interets_annee_1(base_client, loyer_client, taux_client),
+    }
+
+
+def _interets_an1_pret(base: float, mensualite: float, taux_pct: float,
+                       differe: int) -> float:
+    """Intérêts des 12 premiers mois d'un prêt : intérêts seuls pendant le
+    différé (l'encours ne s'amortit pas), puis échéancier d'amortissement
+    aux mensualités constantes."""
+    tm = taux_pct / 100.0 / 12.0
+    encours, total = float(base), 0.0
+    for m in range(12):
+        interet = encours * tm
+        total += interet
+        if m >= differe:
+            encours -= (mensualite - interet)
+    return round(total, 2)
+
+
+def _calculs_participatif(montant: float, duree: int, differe: int,
+                          taux_client: float, taux_refi: float,
+                          pct_convention: float, pct_frais: float,
+                          pct_frais_refact: float,
+                          part_capital_pct: float) -> dict:
+    """Chiffrage officiel du PRÊT PARTICIPATIF : pas de valeur résiduelle,
+    le capital est amorti par mensualités constantes après un éventuel
+    différé (intérêts seuls pendant le différé). Marge d'intérêts = écart
+    des flux client / organisme ; les frais suivent la même sémantique que
+    le crédit-bail (D6 v2 : majoration seule = revenu holding)."""
+    am_mois = duree - differe
+    tm_c = taux_client / 100.0 / 12.0
+    tm_o = taux_refi / 100.0 / 12.0
+    mensualite_client = _loyer_mensuel(montant, taux_client, am_mois)
+    mensualite_org = _loyer_mensuel(montant, taux_refi, am_mois)
+    int_differe_client = round(montant * tm_c * differe, 2)
+    int_differe_org = round(montant * tm_o * differe, 2)
+    total_client = round(int_differe_client + mensualite_client * am_mois, 2)
+    total_org = round(int_differe_org + mensualite_org * am_mois, 2)
+    interets_totaux = round(total_client - montant, 2)
+    frais_dossier = round(montant * pct_frais / 100.0, 2)
+    frais_refactures = round(montant * pct_frais_refact / 100.0, 2)
+    revenu_frais = round(max(0.0, frais_refactures - frais_dossier), 2)
+    total_payer = round(total_client + frais_refactures, 2)
+    marge = round(total_client - total_org, 2)
+    commission = round(marge * pct_convention / 100.0, 2)
+    capital_engage = round(montant * part_capital_pct / 100.0, 2)
+    ans = duree / 12.0
+    tri_capital_engage = (
+        round((marge + revenu_frais) / capital_engage / ans * 100.0, 2)
+        if capital_engage > 0 else None)
+    return {
+        "mensualite_client": mensualite_client,
+        "mensualite_org": mensualite_org,
+        "interets_differe": int_differe_client,
+        "interets_totaux": interets_totaux,
+        "montant_total_payer": total_payer,
+        "marge_interets": marge,
+        "marge_interets_pct": round(marge / montant * 100.0, 2),
+        "commission": commission,
+        "frais_dossier": frais_dossier,
+        "frais_refactures": frais_refactures,
+        "revenu_frais": revenu_frais,
+        "capital_engage": capital_engage,
+        "tri_capital_engag": tri_capital_engage,
+        "tri_annuel_pct": round(marge / montant / ans * 100.0, 2),
+        "revenu_financier_an1": _interets_an1_pret(montant, mensualite_client,
+                                                   taux_client, differe),
     }
 
 
@@ -1284,6 +1378,190 @@ def _retirer_note_auto(desc: str) -> str:
         desc = (desc[:i] + desc[j + 1:]).strip()
 
 
+def _chiffrage_auto_participatif(rapport: dict, zoho: Zoho, d: dict, a: dict,
+                                 out: dict, dry_run: bool,
+                                 taux_refi_def: float, pct_conv_def: float,
+                                 frais_org_def: float, frais_refact_def: float,
+                                 part_cap_def: float, aujourdhui: str,
+                                 disponibles: set, champs_iter: str) -> None:
+    """Passe de recalcul auto d'une affaire PRÊT PARTICIPATIF (R3, 16/12) :
+    mêmes règles d'or que le crédit-bail (entrées déjà stockées jamais
+    réécrites, % dérivés à 2 décimales, note v4 + empreinte des entrées,
+    vérification en relecture), formules spécifiques : mensualités
+    constantes après un éventuel différé, pas de valeur résiduelle, marge
+    = écart des flux client / organisme."""
+    nom = d.get("Deal_Name")
+    montant_brut = d.get("Montant_du_pr_t")
+    duree_brut = d.get("Dur_e_du_pr_t")
+    taux_brut = d.get("Taux_nominal_du_pr_t")
+    manquants = [lib for lib, v in (
+        ("montant du prêt", montant_brut),
+        ("durée du prêt", duree_brut),
+        ("taux nominal du prêt", taux_brut)) if v is None]
+    if manquants:
+        a["action"] = "en attente d'entrées : " + ", ".join(manquants)
+        out["nb_en_attente"] += 1
+        return
+    montant = float(montant_brut)
+    duree = int(float(duree_brut))
+    taux_client = float(taux_brut)
+    brut = d.get("Diff_re")
+    differe = int(float(brut)) if brut is not None else 0
+    if differe < 0 or differe >= duree:
+        a["action"] = (f"différé invalide : {differe} mois sur une durée "
+                       f"de {duree} mois")
+        rapport["avertissements"].append(f"{nom} : différé invalide")
+        return
+    defauts = []
+    brut = d.get("Taux_de_refinancement")
+    if brut is None:
+        taux_refi = taux_refi_def
+        defauts.append("taux de refinancement")
+    else:
+        taux_refi = float(brut)
+    brut = d.get("convention_holding")
+    if brut is None:
+        pct_conv = pct_conv_def
+        defauts.append("convention holding")
+    else:
+        pct_conv = float(brut)
+    # % dérivés des montants arrondis à 2 décimales + entrées stockées
+    # jamais réécrites (leçons d'idempotence du 16/12)
+    entrees_stockees = {k for k in ("Frais_de_dossier",
+                                    "Frais_refactur_s_client",
+                                    "Capital_engag_holding")
+                        if d.get(k) is not None}
+    brut = d.get("Frais_de_dossier")
+    if brut is None:
+        pct_frais = frais_org_def
+        defauts.append("frais de dossier organisme")
+    else:
+        pct_frais = round(float(brut) / montant * 100.0, 2)
+    brut = d.get("Frais_refactur_s_client")
+    if brut is None:
+        pct_frais_refact = frais_refact_def
+        defauts.append("frais refacturés client")
+    else:
+        pct_frais_refact = round(float(brut) / montant * 100.0, 2)
+    brut = d.get("Capital_engag_holding")
+    if brut is None:
+        part_cap = part_cap_def
+        defauts.append("capital engagé holding")
+    else:
+        part_cap = round(float(brut) / montant * 100.0, 2)
+    if defauts:
+        out["valeurs_defaut_utilisees"][nom] = defauts
+    c = _calculs_participatif(montant, duree, differe, taux_client, taux_refi,
+                              pct_conv, pct_frais, pct_frais_refact, part_cap)
+    cible = {
+        "Taux_de_refinancement": taux_refi,
+        "Mensualit__constante": c["mensualite_client"],
+        "Loyers_mensuels_de_r_f_rence": c["mensualite_org"],
+        "Int_r_ts_totaux": c["interets_totaux"],
+        "Montant_Total_payer": c["montant_total_payer"],
+        "Marge_d_int_r_ts": c["marge_interets_pct"],
+        "TRI_annuel": c["tri_annuel_pct"],
+        "Revenu_financier_ann_e_1": c["revenu_financier_an1"],
+        "Base_de_r_mun_ration": BASE_REMU_OFFICIELLE,
+        "convention_holding": pct_conv,
+        "Amount": c["commission"],
+        "Frais_de_dossier": c["frais_dossier"],
+        "Frais_refactur_s_client": c["frais_refactures"],
+        "Capital_engag_holding": c["capital_engage"],
+        "TRI_capital_engag": c["tri_capital_engag"],
+    }
+    cible = {k: v for k, v in cible.items() if k in disponibles}
+    cible = {k: v for k, v in cible.items()
+             if k not in entrees_stockees}
+    entrees = {"montant": montant, "duree": duree, "differe": differe,
+               "taux_client": taux_client, "taux_refi": taux_refi,
+               "pct_frais": pct_frais,
+               "pct_frais_refact": pct_frais_refact,
+               "part_capital_pct": part_cap, "pct_convention": pct_conv}
+    empreinte = _empreinte_entrees(entrees)
+    a["empreinte"] = empreinte
+    a["entrees_effectives"] = entrees
+    if defauts:
+        a["defauts_utilises"] = defauts
+    desc = str(d.get("Description") or "")
+    note_prete = (MARQUEUR_NOTE_OFFICIELLE_V4 in desc
+                  and f"empreinte={empreinte}" in desc)
+    divergents = {k: v for k, v in cible.items()
+                  if not _egal(d.get(k), v)}
+    if not divergents and note_prete:
+        a["action"] = "déjà conforme (aucune entrée n'a changé)"
+        out["nb_inchangees"] += 1
+        return
+    a["action"] = "recalcul prévu : " + ",".join(
+        list(divergents)
+        + ([] if note_prete else ["Description(note v4 + empreinte)"]))
+    if dry_run:
+        return
+    payload = {"id": d["id"]}
+    payload.update(cible)
+    desc_nettoyee = (desc
+                     .replace(NOTE_CHIFFRAGE, "")
+                     .replace(NOTE_CONVENTION_ANCIENNE, "")
+                     .replace(NOTE_CONVENTION, "")
+                     .replace(NOTE_OFFICIELLE, "")
+                     .replace(NOTE_OFFICIELLE_V2, "")
+                     .replace(NOTE_OFFICIELLE_V3, "")).strip()
+    desc_nettoyee = _retirer_note_auto(desc_nettoyee)
+    note = (NOTE_OFFICIELLE_V4_PARTICIPATIF
+            + f"\nEmpreinte des entrées (moteur {MOTEUR_VERSION}) : "
+            f"empreinte={empreinte} ; recalcul automatique du {aujourdhui}.")
+    payload["Description"] = (desc_nettoyee
+                              + ("\n\n" if desc_nettoyee else "")
+                              + note).strip()
+    r = zoho.req("PUT", "/Deals", json={"data": [payload]})
+    if r.status_code == 200:
+        corps = r.json().get("data", [{}])[0]
+        if corps.get("code") == "SUCCESS":
+            a["action"] = "recalcul posé"
+            out["nb_recalculees"] += 1
+        else:
+            a["action"] = f"refusé : {corps}"
+            rapport["avertissements"].append(
+                f"{nom} : refus PUT {corps}")
+            return
+    else:
+        a["action"] = f"HTTP {r.status_code} : {r.text[:200]}"
+        rapport["avertissements"].append(f"{nom} : HTTP {r.status_code}")
+        return
+    fr = zoho.req("GET", f"/Deals/{d['id']}",
+                  params={"fields": champs_iter})
+    if fr.status_code != 200:
+        a["action"] += f" ; relecture HTTP {fr.status_code}"
+        rapport["avertissements"].append(
+            f"{nom} : relecture HTTP {fr.status_code}")
+        return
+    fiche = fr.json().get("data", [{}])[0]
+    ecarts = [k for k, v in cible.items()
+              if not _egal(fiche.get(k), v)]
+    desc_apres = str(fiche.get("Description") or "")
+    if (MARQUEUR_NOTE_OFFICIELLE_V4 not in desc_apres
+            or f"empreinte={empreinte}" not in desc_apres):
+        ecarts.append("note v4/empreinte")
+    if fiche.get("Pipeline") != PIPELINE:
+        ecarts.append("pipeline")
+    if not _a_la_balise(fiche):
+        ecarts.append("balise")
+    a["verification"] = {
+        "etape": fiche.get("Stage"),
+        "mensualite_constante": fiche.get("Mensualit__constante"),
+        "mensualite_organisme": fiche.get("Loyers_mensuels_de_r_f_rence"),
+        "interets_totaux": fiche.get("Int_r_ts_totaux"),
+        "montant_total_a_payer": fiche.get("Montant_Total_payer"),
+        "marge_interets_pct": fiche.get("Marge_d_int_r_ts"),
+        "amount_commission": fiche.get("Amount"),
+        "tri_capital_engag": fiche.get("TRI_capital_engag"),
+        "ecarts": ecarts,
+    }
+    if ecarts:
+        rapport["avertissements"].append(
+            f"{nom} non conforme : {ecarts}")
+
+
 def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
                     taux_refi_def: float, vr_fix_def: float,
                     pct_conv_def: float, frais_org_def: float,
@@ -1301,7 +1579,8 @@ def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
     Les affaires sans entrées suffisantes sont listées « en attente »
     (étapes amont du pipeline), jamais en erreur ; les produits autres
     que la location/cession sont listés « produit non couvert » (prise
-    de capital et prêt participatif : modes à venir)."""
+    de capital : moteur à venir), le prêt participatif étant chiffré par
+    le moteur dédié (R3)."""
     out = {"affaires": [], "nb": 0, "nb_recalculees": 0, "nb_inchangees": 0,
            "nb_en_attente": 0, "nb_produit_non_couvert": 0,
            "valeurs_defaut_utilisees": {},
@@ -1314,10 +1593,15 @@ def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
            "picklist_marge": _assurer_valeur_picklist(
                rapport, zoho, "Base_de_r_mun_ration", BASE_REMU_OFFICIELLE,
                dry_run),
+           "picklist_produit": _assurer_valeur_picklist(
+               rapport, zoho, "Type_de_produit", PRODUIT_PARTICIPATIF,
+               dry_run),
            "champs_crees": _assurer_champs(rapport, zoho, CHAMPS_A_CREER,
                                            dry_run)}
     disponibles = _api_names_existants(zoho)
-    champs_auto = CHAMPS_OFFICIEL + ",Type_de_produit,Loyers_intercalaires"
+    champs_auto = (CHAMPS_OFFICIEL + ",Type_de_produit,Loyers_intercalaires"
+                   + ",Montant_du_pr_t,Dur_e_du_pr_t,Taux_nominal_du_pr_t"
+                   + ",Diff_re,Mensualit__constante,Int_r_ts_totaux")
     champs_iter = ",".join(c for c in champs_auto.split(",")
                            if c in disponibles)
     aujourdhui = str(date.today())
@@ -1336,8 +1620,16 @@ def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
                 f"{nom} : pipeline {d.get('Pipeline')}")
             continue
         produit = str(d.get("Type_de_produit") or "").strip()
+        if produit == PRODUIT_PARTICIPATIF:
+            _chiffrage_auto_participatif(
+                rapport, zoho, d, a, out, dry_run,
+                taux_refi_def=taux_refi_def, pct_conv_def=pct_conv_def,
+                frais_org_def=frais_org_def, frais_refact_def=frais_refact_def,
+                part_cap_def=part_cap_def, aujourdhui=aujourdhui,
+                disponibles=disponibles, champs_iter=champs_iter)
+            continue
         if produit and produit != PRODUIT_CB:
-            a["action"] = (f"produit non couvert par le moteur crédit-bail : "
+            a["action"] = (f"produit non couvert par le moteur : "
                            f"{produit} (modes à venir)")
             out["nb_produit_non_couvert"] += 1
             continue
