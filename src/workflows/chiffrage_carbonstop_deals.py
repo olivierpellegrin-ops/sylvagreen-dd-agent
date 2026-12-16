@@ -59,11 +59,24 @@ mode : "convention" (defaut) = passe convention holding seule ;
         D6 v2 : frais de dossier = frais ORGANISME refactures au client
         MAJORES, seule la majoration est un revenu holding ; D7 capital
         engage holding 10 % + TRI sur capital engage).
+        "auto" = RECALCUL AUTOMATIQUE par affaire (16/12/2026) : lit les
+        champs D'ENTRÉE de chaque affaire balisée (montant, durée, taux
+        nominal, taux de refinancement, % VR fixé, frais organisme, frais
+        refacturés, capital engagé, convention holding), n'utilise les
+        paramètres du workflow que comme VALEURS DE REPLI quand un champ
+        est vide, recalcule toutes les grandeurs dérivées, ne réécrit que
+        les affaires divergentes, vérifie en relecture et pose la note v4
+        avec l'empreinte des entrées (piste d'audit). Les affaires sans
+        entrées suffisantes sont listées « en attente » (étapes amont du
+        pipeline), les produits autres que la location/cession sont
+        listés « produit non couvert » (prise de capital et prêt
+        participatif : modes à venir).
 dry_run=True : lecture seule, rien n'est ecrit.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -225,6 +238,32 @@ NOTE_OFFICIELLE_V3 = (
 )
 MARQUEUR_NOTE_OFFICIELLE_V3 = "frais de dossier organisme refacturés"
 
+# --- Mode « auto » : recalcul automatique par affaire (16/12/2026) ---
+# Le moteur dérive toutes les grandeurs des champs D'ENTRÉE de chaque
+# affaire ; les paramètres du workflow ne sont que des valeurs de repli
+# (phase TEST) quand un champ d'entrée est vide. Toute réception
+# d'information (grille REP- à l'étape Accord organisme, frais, capital
+# engagé, convention) déclenche le recalcul des grandeurs dérivées à la
+# passe suivante, sans jamais toucher aux entrées ni à l'étape.
+PRODUIT_CB = "Location/Cession"   # produit chiffré par le moteur crédit-bail
+MOTEUR_VERSION = "chiffrage-auto-v1"
+NOTE_OFFICIELLE_V4 = (
+    "[16/12/2026] Recalcul automatique (moteur chiffrage v4, mode auto) : "
+    "toutes les grandeurs dérivées de l'affaire (loyer mensuel proposé, "
+    "loyers mensuels de référence organisme, valeur résiduelle, montant "
+    "total à payer, marge d'intérêts, TRI annuel, revenu financier année 1, "
+    "commission, frais refacturés, capital engagé holding, TRI sur capital "
+    "engagé) sont recalculées depuis les champs d'entrée de l'affaire "
+    "(montant à financer, durée des loyers, taux nominal accordé, taux de "
+    "refinancement, % VR fixé, frais de dossier organisme, frais refacturés "
+    "client, capital engagé holding, convention holding) selon les formules "
+    "officielles du crédit-bail (décisions D1-D7). Toute mise à jour d'un "
+    "champ d'entrée entraîne le recalcul automatique des grandeurs dérivées "
+    "à la passe suivante. Loyers intercalaires : saisis au cas par cas, "
+    "jamais recalculés."
+)
+MARQUEUR_NOTE_OFFICIELLE_V4 = "Recalcul automatique (moteur chiffrage v4"
+
 CHAMPS_OFFICIEL = (
     "Deal_Name,Tag,Pipeline,Stage,Montant_financer,Dur_e_des_loyers,"
     "Taux_nominal_accord,Taux_de_refinancement,VR_fix,Loyer_mensuel_propos,"
@@ -256,7 +295,7 @@ def _tokens(nom: str) -> set:
 
 class ChiffrageInput(BaseModel):
     dry_run: bool = True
-    mode: str = "convention"  # "convention", "complet" ou "officiel"
+    mode: str = "convention"  # "convention", "complet", "officiel" ou "auto"
     taux_refinancement: float = TAUX_REFINANCEMENT_TEST
     vr_fix: float = PCT_VR_OFFICIEL
     pct_convention: float = PCT_CONVENTION_OFFICIELLE
@@ -1217,6 +1256,267 @@ def _chiffrage_officiel(rapport: dict, zoho: Zoho, dry_run: bool,
     return out
 
 
+def _empreinte_entrees(entrees: dict) -> str:
+    """Empreinte SHA1 (10 hexa) des entrées effectives : la note de chaque
+    affaire la conserve, la passe suivante la recalcule ; une empreinte
+    différente signale que les entrées ont changé depuis le dernier
+    recalcul (piste d'audit : chaque valeur affichée est recalculable
+    depuis ses entrées et son horodatage)."""
+    cle = json.dumps({"moteur": MOTEUR_VERSION, "entrees": entrees},
+                     sort_keys=True, ensure_ascii=False)
+    return hashlib.sha1(cle.encode("utf-8")).hexdigest()[:10]
+
+
+def _retirer_note_auto(desc: str) -> str:
+    """Retire une éventuelle note v4 antérieure (2 lignes : libellé +
+    ligne empreinte) : les entrées ont changé, la nouvelle empreinte
+    remplace l'ancienne."""
+    while True:
+        i = desc.find(MARQUEUR_NOTE_OFFICIELLE_V4)
+        if i == -1:
+            return desc.strip()
+        j = desc.find("recalcul automatique du ", i)
+        if j == -1:
+            return desc.strip()
+        j = desc.find(".", j)
+        if j == -1:
+            return desc.strip()
+        desc = (desc[:i] + desc[j + 1:]).strip()
+
+
+def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
+                    taux_refi_def: float, vr_fix_def: float,
+                    pct_conv_def: float, frais_org_def: float,
+                    frais_refact_def: float, part_cap_def: float) -> dict:
+    """Passe de RECALCUL AUTOMATIQUE (mode « auto », 16/12/2026).
+
+    Chaque affaire balisée « Carbon-Stop » du pipeline Refinancement est
+    recalculée depuis SES PROPRES champs d'entrée ; les paramètres du
+    workflow ne servent que de valeurs PAR DÉFAUT quand un champ d'entrée
+    est vide (phase TEST). Toute évolution du cycle de vie de l'affaire
+    (grille REP- à l'étape Accord organisme, frais, capital engagé,
+    convention) se reflète automatiquement : la passe ne réécrit que les
+    affaires dont une grandeur dérivée diverge, vérifie TOUT en relecture
+    et pose la note v4 avec l'empreinte des entrées (piste d'audit AMF).
+    Les affaires sans entrées suffisantes sont listées « en attente »
+    (étapes amont du pipeline), jamais en erreur ; les produits autres
+    que la location/cession sont listés « produit non couvert » (prise
+    de capital et prêt participatif : modes à venir)."""
+    out = {"affaires": [], "nb": 0, "nb_recalculees": 0, "nb_inchangees": 0,
+           "nb_en_attente": 0, "nb_produit_non_couvert": 0,
+           "valeurs_defaut_utilisees": {},
+           "parametres_defaut": {"taux_refinancement": taux_refi_def,
+                                 "vr_fix_pct": vr_fix_def,
+                                 "pct_convention": pct_conv_def,
+                                 "pct_frais_organisme": frais_org_def,
+                                 "pct_frais_refactures": frais_refact_def,
+                                 "part_capital_engage_pct": part_cap_def},
+           "picklist_marge": _assurer_valeur_picklist(
+               rapport, zoho, "Base_de_r_mun_ration", BASE_REMU_OFFICIELLE,
+               dry_run),
+           "champs_crees": _assurer_champs(rapport, zoho, CHAMPS_A_CREER,
+                                           dry_run)}
+    disponibles = _api_names_existants(zoho)
+    champs_auto = CHAMPS_OFFICIEL + ",Type_de_produit,Loyers_intercalaires"
+    champs_iter = ",".join(c for c in champs_auto.split(",")
+                           if c in disponibles)
+    aujourdhui = str(date.today())
+    for d in _iterer_deals_champs(zoho, champs_iter):
+        if not _a_la_balise(d):
+            continue
+        out["nb"] += 1
+        nom = d.get("Deal_Name")
+        a = {"deal": nom, "id": d.get("id"), "etape": d.get("Stage"),
+             "produit": d.get("Type_de_produit"), "action": "",
+             "verification": None}
+        out["affaires"].append(a)
+        if d.get("Pipeline") != PIPELINE:
+            a["action"] = f"pipeline inattendu : {d.get('Pipeline')}"
+            rapport["avertissements"].append(
+                f"{nom} : pipeline {d.get('Pipeline')}")
+            continue
+        produit = str(d.get("Type_de_produit") or "").strip()
+        if produit and produit != PRODUIT_CB:
+            a["action"] = (f"produit non couvert par le moteur crédit-bail : "
+                           f"{produit} (modes à venir)")
+            out["nb_produit_non_couvert"] += 1
+            continue
+        montant_brut = d.get("Montant_financer")
+        duree_brut = d.get("Dur_e_des_loyers")
+        taux_brut = d.get("Taux_nominal_accord")
+        manquants = [lib for lib, v in (
+            ("montant à financer", montant_brut),
+            ("durée des loyers", duree_brut),
+            ("taux nominal accordé", taux_brut)) if v is None]
+        if manquants:
+            a["action"] = "en attente d'entrées : " + ", ".join(manquants)
+            out["nb_en_attente"] += 1
+            continue
+        montant = float(montant_brut)
+        duree = int(float(duree_brut))
+        taux_client = float(taux_brut)
+        if not produit:
+            rapport["avertissements"].append(
+                f"{nom} : Type_de_produit vide, traité comme crédit-bail")
+        a["loyers_intercalaires"] = d.get("Loyers_intercalaires")
+        # --- entrées par affaire ; paramètres du workflow = repli TEST ---
+        defauts = []
+        brut = d.get("Taux_de_refinancement")
+        if brut is None:
+            taux_refi = taux_refi_def
+            defauts.append("taux de refinancement")
+        else:
+            taux_refi = float(brut)
+        brut = d.get("VR_fix")
+        if brut is None:
+            vr_fix = vr_fix_def
+            defauts.append("% VR fixé")
+        else:
+            vr_fix = float(brut)
+        brut = d.get("convention_holding")
+        if brut is None:
+            pct_conv = pct_conv_def
+            defauts.append("convention holding")
+        else:
+            pct_conv = float(brut)
+        brut = d.get("Frais_de_dossier")
+        if brut is None:
+            pct_frais = frais_org_def
+            defauts.append("frais de dossier organisme")
+        else:
+            pct_frais = round(float(brut) / montant * 100.0, 6)
+        brut = d.get("Frais_refactur_s_client")
+        if brut is None:
+            pct_frais_refact = frais_refact_def
+            defauts.append("frais refacturés client")
+        else:
+            pct_frais_refact = round(float(brut) / montant * 100.0, 6)
+        brut = d.get("Capital_engag_holding")
+        if brut is None:
+            part_cap = part_cap_def
+            defauts.append("capital engagé holding")
+        else:
+            part_cap = round(float(brut) / montant * 100.0, 6)
+        if defauts:
+            out["valeurs_defaut_utilisees"][nom] = defauts
+        c = _calculs_officiels(montant, duree, taux_client, taux_refi,
+                               vr_fix, pct_conv, pct_frais, pct_frais_refact,
+                               part_cap)
+        cible = {
+            "Taux_de_refinancement": taux_refi,
+            "VR_fix": vr_fix,
+            "Loyer_mensuel_propos": c["loyer_client"],
+            "Loyers_mensuels_de_r_f_rence": c["loyer_org"],
+            "Valeur_r_siduelle": c["vr"],
+            "Montant_Total_payer": c["montant_total_payer"],
+            "Marge_d_int_r_ts": c["marge_interets_pct"],
+            "TRI_annuel": c["tri_annuel_pct"],
+            "Revenu_financier_ann_e_1": c["revenu_financier_an1"],
+            "Base_de_r_mun_ration": BASE_REMU_OFFICIELLE,
+            "convention_holding": pct_conv,
+            "Amount": c["commission"],
+            "Frais_de_dossier": c["frais_dossier"],
+            "Frais_refactur_s_client": c["frais_refactures"],
+            "Capital_engag_holding": c["capital_engage"],
+            "TRI_capital_engag": c["tri_capital_engag"],
+        }
+        # ne porter que les champs réels du module (PUT SUCCESS silencieux)
+        cible = {k: v for k, v in cible.items() if k in disponibles}
+        empreinte = _empreinte_entrees({
+            "montant": montant, "duree": duree, "taux_client": taux_client,
+            "taux_refi": taux_refi, "vr_fix_pct": vr_fix,
+            "pct_frais": pct_frais, "pct_frais_refact": pct_frais_refact,
+            "part_capital_pct": part_cap, "pct_convention": pct_conv})
+        a["empreinte"] = empreinte
+        a["entrees_effectives"] = {
+            "montant": montant, "duree": duree, "taux_client": taux_client,
+            "taux_refi": taux_refi, "vr_fix_pct": vr_fix,
+            "pct_frais": pct_frais, "pct_frais_refact": pct_frais_refact,
+            "part_capital_pct": part_cap, "pct_convention": pct_conv}
+        if defauts:
+            a["defauts_utilises"] = defauts
+        desc = str(d.get("Description") or "")
+        note_prete = (MARQUEUR_NOTE_OFFICIELLE_V4 in desc
+                      and f"empreinte={empreinte}" in desc)
+        divergents = {k: v for k, v in cible.items()
+                      if not _egal(d.get(k), v)}
+        if not divergents and note_prete:
+            a["action"] = "déjà conforme (aucune entrée n'a changé)"
+            out["nb_inchangees"] += 1
+            continue
+        a["action"] = "recalcul prévu : " + ",".join(
+            list(divergents)
+            + ([] if note_prete else ["Description(note v4 + empreinte)"]))
+        if dry_run:
+            continue
+        payload = {"id": d["id"]}
+        payload.update(cible)
+        desc_nettoyee = (desc
+                         .replace(NOTE_CHIFFRAGE, "")
+                         .replace(NOTE_CONVENTION_ANCIENNE, "")
+                         .replace(NOTE_CONVENTION, "")
+                         .replace(NOTE_OFFICIELLE, "")
+                         .replace(NOTE_OFFICIELLE_V2, "")
+                         .replace(NOTE_OFFICIELLE_V3, "")).strip()
+        desc_nettoyee = _retirer_note_auto(desc_nettoyee)
+        note = (NOTE_OFFICIELLE_V4
+                + f"\nEmpreinte des entrées (moteur {MOTEUR_VERSION}) : "
+                f"empreinte={empreinte} ; recalcul automatique du {aujourdhui}.")
+        payload["Description"] = (desc_nettoyee
+                                  + ("\n\n" if desc_nettoyee else "")
+                                  + note).strip()
+        r = zoho.req("PUT", "/Deals", json={"data": [payload]})
+        if r.status_code == 200:
+            corps = r.json().get("data", [{}])[0]
+            if corps.get("code") == "SUCCESS":
+                a["action"] = "recalcul posé"
+                out["nb_recalculees"] += 1
+            else:
+                a["action"] = f"refusé : {corps}"
+                rapport["avertissements"].append(
+                    f"{nom} : refus PUT {corps}")
+                continue
+        else:
+            a["action"] = f"HTTP {r.status_code} : {r.text[:200]}"
+            rapport["avertissements"].append(f"{nom} : HTTP {r.status_code}")
+            continue
+        fr = zoho.req("GET", f"/Deals/{d['id']}",
+                      params={"fields": champs_iter})
+        if fr.status_code != 200:
+            a["action"] += f" ; relecture HTTP {fr.status_code}"
+            rapport["avertissements"].append(
+                f"{nom} : relecture HTTP {fr.status_code}")
+            continue
+        fiche = fr.json().get("data", [{}])[0]
+        ecarts = [k for k, v in cible.items()
+                  if not _egal(fiche.get(k), v)]
+        desc_apres = str(fiche.get("Description") or "")
+        if (MARQUEUR_NOTE_OFFICIELLE_V4 not in desc_apres
+                or f"empreinte={empreinte}" not in desc_apres):
+            ecarts.append("note v4/empreinte")
+        if fiche.get("Pipeline") != PIPELINE:
+            ecarts.append("pipeline")
+        if not _a_la_balise(fiche):
+            ecarts.append("balise")
+        a["verification"] = {
+            "etape": fiche.get("Stage"),
+            "loyer_client": fiche.get("Loyer_mensuel_propos"),
+            "loyer_reference": fiche.get("Loyers_mensuels_de_r_f_rence"),
+            "taux_refinancement": fiche.get("Taux_de_refinancement"),
+            "vr_fix": fiche.get("VR_fix"),
+            "montant_total_a_payer": fiche.get("Montant_Total_payer"),
+            "marge_interets_pct": fiche.get("Marge_d_int_r_ts"),
+            "tri_annuel": fiche.get("TRI_annuel"),
+            "amount_commission": fiche.get("Amount"),
+            "tri_capital_engag": fiche.get("TRI_capital_engag"),
+            "ecarts": ecarts,
+        }
+        if ecarts:
+            rapport["avertissements"].append(
+                f"{nom} non conforme : {ecarts}")
+    return out
+
+
 def _convention_holding(rapport: dict, zoho: Zoho, dry_run: bool) -> dict:
     """Passe convention holding sur les affaires balisées : dérive tout des
     valeurs stockées (loyer, montant, durée), écrit Montant_Total_payer,
@@ -1354,6 +1654,22 @@ async def chiffrer(dry_run: bool, mode: str = "convention",
 
     if mode == "convention":
         rapport["convention_holding"] = _convention_holding(rapport, zoho, dry_run)
+        return rapport
+
+    if mode == "auto":
+        rapport["parametres_repli"] = {
+            "D1_taux_refinancement": taux_refi,
+            "D2_pct_vr": vr_fix,
+            "D4_pct_convention": pct_conv,
+            "D6_pct_frais_organisme": frais_org,
+            "D6_pct_frais_refactures": frais_refact,
+            "D7_part_capital_engage_pct": part_cap,
+        }
+        rapport["chiffrage_auto"] = _chiffrage_auto(
+            rapport, zoho, dry_run, taux_refi_def=taux_refi,
+            vr_fix_def=vr_fix, pct_conv_def=pct_conv,
+            frais_org_def=frais_org, frais_refact_def=frais_refact,
+            part_cap_def=part_cap)
         return rapport
 
     if mode == "officiel":
@@ -1530,7 +1846,11 @@ async def chiffrer(dry_run: bool, mode: str = "convention",
                           "credit-bail officiel (D1-D7, D6 v2 : refinancement 4,5 %, "
                           "VR fixe 4 %, base Marge d'interets, convention 25 %, "
                           "frais de dossier organisme 0,5 % refactures au client "
-                          "1 %, capital engage holding 10 % + TRI capital engage).",
+                          "1 %, capital engage holding 10 % + TRI capital engage). "
+                          "Mode auto : recalcul automatique par affaire "
+                          "depuis ses champs d'entree (valeurs TEST en "
+                          "repli), detection des changements, empreinte "
+                          "d'audit, verification en relecture.",
 )
 class ChiffrageCarbonStopWorkflow:
     @workflows.workflow.entrypoint
