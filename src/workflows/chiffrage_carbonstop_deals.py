@@ -246,7 +246,7 @@ MARQUEUR_NOTE_OFFICIELLE_V3 = "frais de dossier organisme refacturés"
 # engagé, convention) déclenche le recalcul des grandeurs dérivées à la
 # passe suivante, sans jamais toucher aux entrées ni à l'étape.
 PRODUIT_CB = "Location/Cession"   # produit chiffré par le moteur crédit-bail
-MOTEUR_VERSION = "chiffrage-auto-v1"
+MOTEUR_VERSION = "chiffrage-auto-v2"
 NOTE_OFFICIELLE_V4 = (
     "[16/12/2026] Recalcul automatique (moteur chiffrage v4, mode auto) : "
     "toutes les grandeurs dérivées de l'affaire (loyer mensuel proposé, "
@@ -1379,24 +1379,31 @@ def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
             defauts.append("convention holding")
         else:
             pct_conv = float(brut)
+        # % arrondi à 2 décimales : la valeur stockée est le MONTANT, le %
+        # en est dérivé ; un % à 6 décimales ferait osciller l'empreinte à
+        # chaque aller-retour montant -> % -> montant (idempotence rompue).
+        entrees_stockees = {k for k in ("Frais_de_dossier",
+                                        "Frais_refactur_s_client",
+                                        "Capital_engag_holding")
+                            if d.get(k) is not None}
         brut = d.get("Frais_de_dossier")
         if brut is None:
             pct_frais = frais_org_def
             defauts.append("frais de dossier organisme")
         else:
-            pct_frais = round(float(brut) / montant * 100.0, 6)
+            pct_frais = round(float(brut) / montant * 100.0, 2)
         brut = d.get("Frais_refactur_s_client")
         if brut is None:
             pct_frais_refact = frais_refact_def
             defauts.append("frais refacturés client")
         else:
-            pct_frais_refact = round(float(brut) / montant * 100.0, 6)
+            pct_frais_refact = round(float(brut) / montant * 100.0, 2)
         brut = d.get("Capital_engag_holding")
         if brut is None:
             part_cap = part_cap_def
             defauts.append("capital engagé holding")
         else:
-            part_cap = round(float(brut) / montant * 100.0, 6)
+            part_cap = round(float(brut) / montant * 100.0, 2)
         if defauts:
             out["valeurs_defaut_utilisees"][nom] = defauts
         c = _calculs_officiels(montant, duree, taux_client, taux_refi,
@@ -1422,6 +1429,11 @@ def _chiffrage_auto(rapport: dict, zoho: Zoho, dry_run: bool,
         }
         # ne porter que les champs réels du module (PUT SUCCESS silencieux)
         cible = {k: v for k, v in cible.items() if k in disponibles}
+        # entrées déjà stockées dans l'affaire : jamais réécrites (le
+        # moteur ne touche pas aux entrées ; seule une entrée ABSENTE
+        # est matérialisée avec la valeur de repli, une fois)
+        cible = {k: v for k, v in cible.items()
+                 if k not in entrees_stockees}
         empreinte = _empreinte_entrees({
             "montant": montant, "duree": duree, "taux_client": taux_client,
             "taux_refi": taux_refi, "vr_fix_pct": vr_fix,
