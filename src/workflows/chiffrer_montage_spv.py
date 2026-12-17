@@ -11,6 +11,12 @@ Deux actions :
   lineaire entre paliers), les frais factures (x1,20), le montant finance
   (= prix HT x (1 + frais %)), l'apport (ratio, 30 % par defaut, overridable
   25-40 % par affaire) et le pret ; puis ecrit ces valeurs sur le deal.
+- chiffrer_lot : TRAITEMENT EN SERIE ESPACEE d'une liste d'affaires (par
+  balise Zoho, par codes ou par ids), UNE SEULE execution, une affaire a la
+  fois, pause entre chaque, reprise exponentielle sur rate-limit Zoho.
+  ⚠️ LECON DU 17/12 : ne JAMAIS declencher un lot par une rafale
+  d'executions paralleles (Zoho repond rate-limit / blocage). Tout lot,
+  y compris planifie a 3 h du matin, passe par chiffrer_lot.
 
 Bareme SPV acte 18/12 (mode Optim., cout -> facture = cout x 1,20) :
   150 kE/60 m : 7 075 -> 8 490 (5,66 %)   300 kE/60 m : 7 700 -> 9 240 (3,08 %)
@@ -25,6 +31,7 @@ couts SPV refactures au client dans le financement global.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import unicodedata
@@ -50,6 +57,14 @@ BAREMES = {
 }
 COEF_REFRACTURATION = 1.20  # marge montage 20 % en produit holding
 RATIO_APPORT_DEFAUT = 30.0   # % du montant finance ; overridable 25-40 par affaire
+
+# ------------------------------------------------- passe-partout du lot serie
+PAUSE_ENTRE_DEALS_S = 2.0    # pause fixe entre deux affaires (lecon du 17/12)
+BACKOFFS_S = (5.0, 15.0, 45.0)  # attente avant chaque nouvelle tentative
+CODES_RATE_LIMIT = {
+    "TOO_MANY_REQUESTS", "RATE_LIMIT_EXCEEDED", "RATE_LIMIT_EXCEEDED_PER_DAY",
+    "DUPLICATE_REQUEST", "LIMIT_EXCEEDED",
+}
 
 # ------------------------------------------------------------- champs a creer
 CHAMPS = [
@@ -94,6 +109,22 @@ def _erreur_courte(resp) -> str:
         return f"HTTP {resp.status_code} : {str(corps)[:200]}"
     except Exception:
         return f"HTTP {resp.status_code} : {resp.text[:200]}"
+
+
+def _est_rate_limit(resp) -> bool:
+    """Vrai si Zoho refuse la requete pour saturation (429 ou code dedie)."""
+    if resp.status_code == 429:
+        return True
+    try:
+        corps = resp.json()
+        if isinstance(corps, dict) and corps.get("code") in CODES_RATE_LIMIT:
+            return True
+        for m in (corps.get("data") or []) if isinstance(corps, dict) else []:
+            if isinstance(m, dict) and m.get("code") in CODES_RATE_LIMIT:
+                return True
+    except Exception:
+        pass
+    return False
 
 
 def _payloads(spec: dict) -> list:
@@ -245,59 +276,187 @@ async def chiffrer_montage(deal_code: str | None, deal_id: str | None,
         if not data:
             return {"erreur": f"Aucun deal pour « {deal_code or deal_id} »."}
         deal = data[0]
-        deal_id_reel = deal.get("id")
+        return await _chiffrer_un(client, headers, apis, deal,
+                                  dry_run, ratio_override, jeu_override)
 
-        prix = deal.get(apis[L_PRIX]) or 0
-        if not prix:
-            return {"erreur": "Prix d'acquisition HT vide sur ce deal.", "deal": deal}
-        duree = _duree_mois(deal.get(apis[L_DUREE]))
-        jeu = (jeu_override or deal.get(apis[L_JEU]) or "Optim.").strip().lower()
-        if jeu not in BAREMES:
-            return {"erreur": f"Jeu d'hypotheses inconnu : {jeu} "
-                              "(Std / Mutual. / Optim.)."}
 
-        # 2) Calcul
-        cout = round(_cout_spv(jeu, float(prix)), 2)
-        frais = round(cout * COEF_REFRACTURATION, 2)
-        taux_frais = frais / float(prix)
-        montant_finance = round(float(prix) * (1 + taux_frais), 2)
-        ratio = ratio_override if ratio_override is not None else (
-            _pct_vers_float(deal.get(apis[L_RATIO])) or RATIO_APPORT_DEFAUT)
-        if not (20 <= ratio <= 50):
-            return {"erreur": f"Ratio d'apport hors bornes (25-40 % attendus) : {ratio}"}
-        apport = round(montant_finance * ratio / 100, 2)
-        pret = round(montant_finance - apport, 2)
+async def _chiffrer_un(client, headers, apis, deal, dry_run,
+                       ratio_override, jeu_override) -> dict:
+    """Chiffrage + ecriture d'UN deal (token et api_names deja resolus)."""
+    deal_id_reel = deal.get("id")
 
-        calcul = {
-            "deal": deal.get("Deal_Name"), "deal_id": deal_id_reel,
-            "prix_ht": prix, "duree_mois": duree, "jeu": jeu,
-            "couts_spv": cout, "frais_factures": frais,
-            "taux_frais_pct": round(taux_frais * 100, 2),
-            "montant_finance": montant_finance, "ratio_apport_pct": ratio,
-            "apport": apport, "pret": pret, "dry_run": dry_run,
-        }
-        if dry_run:
-            return calcul
+    prix = deal.get(apis[L_PRIX]) or 0
+    if not prix:
+        return {"erreur": "Prix d'acquisition HT vide sur ce deal.",
+                "deal": deal.get("Deal_Name"), "deal_id": deal_id_reel}
+    duree = _duree_mois(deal.get(apis[L_DUREE]))
+    jeu = (jeu_override or deal.get(apis[L_JEU]) or "Optim.").strip().lower()
+    if jeu not in BAREMES:
+        return {"erreur": f"Jeu d'hypotheses inconnu : {jeu} "
+                          "(Std / Mutual. / Optim.).",
+                "deal": deal.get("Deal_Name"), "deal_id": deal_id_reel}
 
-        # 3) Ecriture sur le deal (PUT v8). Zoho repond SUCCESS silencieux sur
-        #    un api_name inconnu : on relit le deal pour verifier chaque champ.
-        payload = {"data": [{
-            "id": deal_id_reel,
-            apis["Coûts SPV"]: cout,
-            apis["Frais de montage facturés"]: frais,
-            apis[L_MONTANT_FINANCER]: montant_finance,
-            apis["Montant de l'apport SPV"]: apport,
-        }]}
-        w = await client.put(f"{ZOHO_CRM}/{MODULE}", headers=headers, json=payload)
-        if w.status_code not in (200, 201):
-            return {**calcul, "erreur_ecriture": _erreur_courte(w)}
-        rv = await client.get(f"{ZOHO_CRM}/{MODULE}/{deal_id_reel}", headers=headers)
-        relu = (rv.json().get("data") or [{}])[0]
-        verif = {
-            l: relu.get(apis[l]) for l in
-            ["Coûts SPV", "Frais de montage facturés",
-             L_MONTANT_FINANCER, "Montant de l'apport SPV"]}
-        return {**calcul, "ecrit": True, "verification_relecture": verif}
+    # 2) Calcul
+    cout = round(_cout_spv(jeu, float(prix)), 2)
+    frais = round(cout * COEF_REFRACTURATION, 2)
+    taux_frais = frais / float(prix)
+    montant_finance = round(float(prix) * (1 + taux_frais), 2)
+    ratio = ratio_override if ratio_override is not None else (
+        _pct_vers_float(deal.get(apis[L_RATIO])) or RATIO_APPORT_DEFAUT)
+    if not (20 <= ratio <= 50):
+        return {"erreur": f"Ratio d'apport hors bornes (25-40 % attendus) : {ratio}"}
+    apport = round(montant_finance * ratio / 100, 2)
+    pret = round(montant_finance - apport, 2)
+
+    calcul = {
+        "deal": deal.get("Deal_Name"), "deal_id": deal_id_reel,
+        "prix_ht": prix, "duree_mois": duree, "jeu": jeu,
+        "couts_spv": cout, "frais_factures": frais,
+        "taux_frais_pct": round(taux_frais * 100, 2),
+        "montant_finance": montant_finance, "ratio_apport_pct": ratio,
+        "apport": apport, "pret": pret, "dry_run": dry_run,
+    }
+    if dry_run:
+        return calcul
+
+    # 3) Ecriture sur le deal (PUT v8). Zoho repond SUCCESS silencieux sur
+    #    un api_name inconnu : on relit le deal pour verifier chaque champ.
+    payload = {"data": [{
+        "id": deal_id_reel,
+        apis["Coûts SPV"]: cout,
+        apis["Frais de montage facturés"]: frais,
+        apis[L_MONTANT_FINANCER]: montant_finance,
+        apis["Montant de l'apport SPV"]: apport,
+    }]}
+    w = await client.put(f"{ZOHO_CRM}/{MODULE}", headers=headers, json=payload)
+    if w.status_code not in (200, 201):
+        return {**calcul, "erreur_ecriture": _erreur_courte(w),
+                "_rate_limit": _est_rate_limit(w)}
+    rv = await client.get(f"{ZOHO_CRM}/{MODULE}/{deal_id_reel}", headers=headers)
+    relu = (rv.json().get("data") or [{}])[0]
+    verif = {
+        l: relu.get(apis[l]) for l in
+        ["Coûts SPV", "Frais de montage facturés",
+         L_MONTANT_FINANCER, "Montant de l'apport SPV"]}
+    return {**calcul, "ecrit": True, "verification_relecture": verif}
+
+
+def _apis_spv(existants: dict) -> dict | None:
+    """api_names par libelle ; None si un champ manque (avec la liste)."""
+    apis = {}
+    for l in [L_PRIX, L_MONTANT_FINANCER, L_DUREE, L_JEU, L_RATIO,
+              "Coûts SPV", "Frais de montage facturés",
+              "Montant de l'apport SPV"]:
+        e = existants.get(_norm(l))
+        apis[l] = e["api_name"] if e else None
+    manquants = [l for l, a in apis.items() if not a]
+    return None if manquants else apis
+
+
+@workflows.activity()
+async def chiffrer_lot_spv(tag: str | None, pipeline: str | None,
+                           deal_codes: list | None, deal_ids: list | None,
+                           dry_run: bool, ratio_override: float | None,
+                           jeu_override: str | None) -> dict:
+    """Chiffre une LISTE d'affaires en SERIE ESPACEE, une seule execution.
+
+    Selection des deals : par balise (tag, ex. « Carbon-Stop », filtre
+    pipeline optionnel), par codes (prefixes Deal_Name) ou par ids. Chaque
+    deal est traite seul : lecture, calcul, ecriture, relecture, puis pause
+    avant le suivant. Sur rate-limit Zoho : attente exponentielle et
+    nouvelle tentative, l'affaire en cours n'est JAMAIS sautee silencieusement.
+    """
+    async with httpx.AsyncClient(timeout=120) as client:
+        headers = await _token(client)
+        existants = await _champs_existants(client, headers)
+        apis = _apis_spv(existants)
+        if not apis:
+            return {"erreur": "Champs SPV absents du module Deals ; "
+                              "lancer d'abord create_fields."}
+
+        # 1) Constitution de la liste de deals (en serie, avec paging).
+        cibles: list[dict] = []
+        if deal_ids:
+            for did in deal_ids:
+                r = await client.get(f"{ZOHO_CRM}/{MODULE}/{did}",
+                                     headers=headers)
+                if r.status_code == 200:
+                    d = (r.json().get("data") or [{}])[0]
+                    if d.get("id"):
+                        cibles.append(d)
+                else:
+                    cibles.append({"id": did, "Deal_Name": did,
+                                   "_erreur_lecture": _erreur_courte(r)})
+        elif deal_codes:
+            for code in deal_codes:
+                r = await client.get(
+                    f"{ZOHO_CRM}/{MODULE}/search",
+                    params={"criteria": f"(Deal_Name:starts_with:{code})"},
+                    headers=headers)
+                data = (r.json().get("data") or []) if r.status_code == 200 else []
+                if data:
+                    cibles.append(data[0])
+                else:
+                    cibles.append({"id": None, "Deal_Name": code,
+                                   "_erreur_lecture": _erreur_courte(r)
+                                   if r.status_code != 200
+                                   else "Aucun deal pour ce code."})
+        elif tag:
+            page, vus = 1, []
+            while page <= 10:
+                r = await client.get(
+                    f"{ZOHO_CRM}/{MODULE}/search",
+                    params={"criteria": f"(Tag:equals:{tag})",
+                            "per_page": 200, "page": page},
+                    headers=headers)
+                if r.status_code != 200:
+                    return {"erreur": f"Recherche par balise « {tag} » : "
+                                      f"{_erreur_courte(r)}"}
+                page_data = r.json().get("data") or []
+                vus.extend(page_data)
+                if len(page_data) < 200:
+                    break
+                page += 1
+            if pipeline:
+                cibles = [d for d in vus
+                          if (d.get("Pipeline") or "") == pipeline]
+            else:
+                cibles = vus
+        else:
+            return {"erreur": "Fournir tag, deal_codes ou deal_ids."}
+
+        # 2) Traitement SERIE : un deal a la fois, pause entre chaque,
+        #    reprise exponentielle sur rate-limit.
+        resultats, nb_ok, nb_err = [], 0, 0
+        for i, deal in enumerate(cibles):
+            if deal.get("_erreur_lecture"):
+                resultats.append({"deal": deal.get("Deal_Name"),
+                                  "erreur": deal["_erreur_lecture"]})
+                nb_err += 1
+                continue
+            res, tentative = None, 0
+            while True:
+                try:
+                    res = await _chiffrer_un(client, headers, apis, deal,
+                                             dry_run, ratio_override,
+                                             jeu_override)
+                except Exception as exc:  # jamais muet dans le resume
+                    res = {"erreur": f"exception : {exc}"[:300]}
+                rate = bool(res and res.get("_rate_limit"))
+                if not rate or tentative >= len(BACKOFFS_S):
+                    break
+                tentative += 1
+                await asyncio.sleep(BACKOFFS_S[tentative - 1])
+            if res and "_rate_limit" in res:
+                res.pop("_rate_limit", None)
+            ok = bool(res and not res.get("erreur")
+                      and not res.get("erreur_ecriture"))
+            resultats.append(res if res else {"erreur": "sans reponse"})
+            nb_ok, nb_err = nb_ok + (1 if ok else 0), nb_err + (0 if ok else 1)
+            if i < len(cibles) - 1:
+                await asyncio.sleep(PAUSE_ENTRE_DEALS_S)
+        return {"nb": len(cibles), "ok": nb_ok, "erreurs": nb_err,
+                "dry_run": dry_run, "resultats": resultats}
 
 
 def _pct_vers_float(v) -> float | None:
@@ -315,6 +474,10 @@ class ChiffrerMontageSpvInput(BaseModel):
     """action=create_fields : plan (dry_run) ou creation des champs Deals.
     action=chiffrer : calcul + ecriture sur le deal designe par deal_code
     (prefixe du nom d'affaire, ex. LES-001) ou deal_id.
+    action=chiffrer_lot : TRAITEMENT EN SERIE d'une liste d'affaires, une
+    seule execution (lecon du 17/12 : jamais de rafale d'executions
+    paralleles vers Zoho). Selection : tag (balise Zoho, ex. Carbon-Stop,
+    filtre pipeline optionnel ex. Refinancement) OU deal_codes OU deal_ids.
     dry_run par defaut ; ratio_override : apport % (defaut 30, bornes 25-40
     par affaire) ; jeu_override : Std / Mutual. / Optim. (defaut Optim.).
     """
@@ -323,6 +486,10 @@ class ChiffrerMontageSpvInput(BaseModel):
     dry_run: bool = True
     deal_code: str | None = None
     deal_id: str | None = None
+    tag: str | None = None
+    pipeline: str | None = None
+    deal_codes: list[str] | None = None
+    deal_ids: list[str] | None = None
     ratio_override: float | None = None
     jeu_override: str | None = None
 
@@ -350,5 +517,10 @@ class ChiffrerMontageSpvWorkflow:
             return await chiffrer_montage(input.deal_code, input.deal_id,
                                   input.dry_run, input.ratio_override,
                                   input.jeu_override)
+        if action == "chiffrer_lot":
+            return await chiffrer_lot_spv(input.tag, input.pipeline,
+                                         input.deal_codes, input.deal_ids,
+                                         input.dry_run, input.ratio_override,
+                                         input.jeu_override)
         return {"erreur": f"Action inconnue : {input.action} "
-                          "(create_fields / chiffrer)."}
+                          "(create_fields / chiffrer / chiffrer_lot)."}
