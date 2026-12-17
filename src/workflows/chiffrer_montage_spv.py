@@ -258,7 +258,7 @@ async def chiffrer_montage(deal_code: str | None, deal_id: str | None,
 
         # 2) Calcul
         cout = round(_cout_spv(jeu, float(prix)), 2)
-        frais = round(cout * COEF_REFACTURATION, 2)
+        frais = round(cout * COEF_REFRACTURATION, 2)
         taux_frais = frais / float(prix)
         montant_finance = round(float(prix) * (1 + taux_frais), 2)
         ratio = ratio_override if ratio_override is not None else (
