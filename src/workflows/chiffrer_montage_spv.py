@@ -328,7 +328,7 @@ async def _chiffrer_un(client, headers, apis, deal, dry_run,
     montant_finance = round(float(prix) * (1 + taux_frais), 2)
     ratio = ratio_override if ratio_override is not None else (
         _pct_vers_float(deal.get(apis[L_RATIO])) or RATIO_APPORT_DEFAUT)
-    if not (20 <= ratio <= 50):
+    if not (25 <= ratio <= 40):
         return {"erreur": f"Ratio d'apport hors bornes (25-40 % attendus) : {ratio}"}
     apport = round(montant_finance * ratio / 100, 2)
     pret = round(montant_finance - apport, 2)
