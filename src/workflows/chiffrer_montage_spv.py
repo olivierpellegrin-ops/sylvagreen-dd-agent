@@ -168,7 +168,7 @@ async def _champs_existants(client, headers) -> dict:
 
 
 @workflows.activity()
-async def create_fields(dry_run: bool) -> dict:
+async def creer_champs_spv(dry_run: bool) -> dict:
     async with httpx.AsyncClient(timeout=120) as client:
         headers = await _token(client)
         existants = await _champs_existants(client, headers)
@@ -209,7 +209,7 @@ async def create_fields(dry_run: bool) -> dict:
 
 
 @workflows.activity()
-async def chiffrer(deal_code: str | None, deal_id: str | None,
+async def chiffrer_montage(deal_code: str | None, deal_id: str | None,
                    dry_run: bool, ratio_override: float | None,
                    jeu_override: str | None) -> dict:
     async with httpx.AsyncClient(timeout=120) as client:
@@ -343,11 +343,11 @@ class ChiffrerMontageSpvWorkflow:
     async def run(self, input: ChiffrerMontageSpvInput) -> dict:
         action = input.action.strip().lower()
         if action == "create_fields":
-            return await create_fields(input.dry_run)
+            return await creer_champs_spv(input.dry_run)
         if action == "chiffrer":
             if not (input.deal_code or input.deal_id):
                 return {"erreur": "Fournir deal_code ou deal_id pour chiffrer."}
-            return await chiffrer(input.deal_code, input.deal_id,
+            return await chiffrer_montage(input.deal_code, input.deal_id,
                                   input.dry_run, input.ratio_override,
                                   input.jeu_override)
         return {"erreur": f"Action inconnue : {input.action} "
