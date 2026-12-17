@@ -91,6 +91,9 @@ L_MONTANT_FINANCER = "Montant à financer"
 L_DUREE = "Durée des loyers"
 L_JEU = "Jeu d'hypothèses"
 L_RATIO = "Ratio d'apport"
+L_APPORT_CLIENT = "Apport du client"  # lu, jamais ecrit (arbitrage 18/12 :
+# l'apport client compte DANS l'apport 30 % — premier investisseur du club —
+# la collecte club diminue d'autant, le pret est calcule en consequence)
 
 
 def _norm(label: str) -> str:
@@ -279,8 +282,10 @@ async def chiffrer_montage(deal_code: str | None, deal_id: str | None,
             return e["api_name"] if e else None
         apis = {l: api(l) for l in
                 [L_PRIX, L_MONTANT_FINANCER, L_DUREE, L_JEU, L_RATIO,
+                 L_APPORT_CLIENT,
                  "Coûts SPV", "Frais de montage facturés",
-                 "Montant de l'apport SPV"]}
+                 "Montant de l'apport SPV", "Collecte en pourcentage",
+                 "Montant collecté"]}
         manquants = [l for l, a in apis.items() if not a]
         if manquants:
             return {"erreur": f"Champs absents du module Deals : {manquants} ; "
@@ -329,9 +334,20 @@ async def _chiffrer_un(client, headers, apis, deal, dry_run,
     ratio = ratio_override if ratio_override is not None else (
         _pct_vers_float(deal.get(apis[L_RATIO])) or RATIO_APPORT_DEFAUT)
     if not (25 <= ratio <= 40):
-        return {"erreur": f"Ratio d'apport hors bornes (25-40 % attendus) : {ratio}"}
-    apport = round(montant_finance * ratio / 100, 2)
-    pret = round(montant_finance - apport, 2)
+        return {"erreur": f"Ratio d'apport hors bornes (25-40 % attendus) : {ratio}",
+                "deal": deal.get("Deal_Name"), "deal_id": deal_id_reel}
+    apport_total = round(montant_finance * ratio / 100, 2)
+    # Arbitrage Olivier 18/12 : l'apport du CLIENT compte dans l'apport
+    # (premier investisseur du club). La collecte club diminue d'autant ;
+    # le pret est le complement (si le client depasse l'apport vise, le pret
+    # baisse mecaniquement, jamais au-dessus de 100 - ratio %).
+    try:
+        apport_client = float(deal.get(apis[L_APPORT_CLIENT]) or 0)
+    except (TypeError, ValueError):
+        apport_client = 0.0
+    collecte_club = round(max(0.0, apport_total - apport_client), 2)
+    pret = round(montant_finance - apport_client - collecte_club, 2)
+    collecte_pct = round(collecte_club / montant_finance * 100, 2)
 
     calcul = {
         "deal": deal.get("Deal_Name"), "deal_id": deal_id_reel,
@@ -339,7 +355,9 @@ async def _chiffrer_un(client, headers, apis, deal, dry_run,
         "couts_spv": cout, "frais_factures": frais,
         "taux_frais_pct": round(taux_frais * 100, 2),
         "montant_finance": montant_finance, "ratio_apport_pct": ratio,
-        "apport": apport, "pret": pret, "dry_run": dry_run,
+        "apport_total": apport_total, "apport_client": apport_client,
+        "collecte_club": collecte_club, "collecte_pct": collecte_pct,
+        "pret": pret, "dry_run": dry_run,
     }
     if dry_run:
         return calcul
@@ -352,8 +370,10 @@ async def _chiffrer_un(client, headers, apis, deal, dry_run,
         apis["Frais de montage facturés"]: frais,
         apis[L_MONTANT_FINANCER]: montant_finance,
         apis[L_RATIO]: ratio,  # ratio TOUJOURS ecrit, meme inchange :
-        apis["Montant de l'apport SPV"]: apport,  # l'affichage doit montrer
-    }]}  # ce qui a servi au calcul (demande d'Olivier du 17/12)
+        apis["Montant de l'apport SPV"]: apport_total,  # l'affichage doit montrer
+        apis["Collecte en pourcentage"]: collecte_pct,  # ce qui a servi au calcul
+        apis["Montant collecté"]: collecte_club,  # (demande d'Olivier du 17/12)
+    }]}
     w = await client.put(f"{ZOHO_CRM}/{MODULE}", headers=headers, json=payload)
     if w.status_code not in (200, 201):
         return {**calcul, "erreur_ecriture": _erreur_courte(w),
@@ -363,7 +383,8 @@ async def _chiffrer_un(client, headers, apis, deal, dry_run,
     verif = {
         l: relu.get(apis[l]) for l in
         ["Coûts SPV", "Frais de montage facturés",
-         L_MONTANT_FINANCER, L_RATIO, "Montant de l'apport SPV"]}
+         L_MONTANT_FINANCER, L_RATIO, "Montant de l'apport SPV",
+         "Collecte en pourcentage", "Montant collecté"]}
     return {**calcul, "ecrit": True, "verification_relecture": verif}
 
 
@@ -371,8 +392,10 @@ def _apis_spv(existants: dict) -> dict | None:
     """api_names par libelle ; None si un champ manque (avec la liste)."""
     apis = {}
     for l in [L_PRIX, L_MONTANT_FINANCER, L_DUREE, L_JEU, L_RATIO,
+              L_APPORT_CLIENT,
               "Coûts SPV", "Frais de montage facturés",
-              "Montant de l'apport SPV"]:
+              "Montant de l'apport SPV", "Collecte en pourcentage",
+              "Montant collecté"]:
         e = existants.get(_norm(l))
         apis[l] = e["api_name"] if e else None
     manquants = [l for l, a in apis.items() if not a]
