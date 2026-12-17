@@ -194,8 +194,26 @@ async def _champs_existants(client, headers) -> dict:
             "api_name": f.get("api_name"),
             "data_type": f.get("data_type"),
             "label": f.get("field_label"),
+            "id": f.get("id"),
         }
     return existants
+
+
+async def _fixer_defaut_ratio(client, headers, field_id: str) -> str:
+    """Tente PUT settings/fields/{id} avec default_value 30 (idempotent)."""
+    corps = [
+        {"field_label": L_RATIO, "data_type": "percent", "default_value": 30},
+        {"field_label": L_RATIO, "default_value": "30"},
+    ]
+    essais = []
+    for c in corps:
+        u = await client.put(f"{ZOHO_CRM}/settings/fields/{field_id}",
+                            params={"module": MODULE},
+                            headers=headers, json=c)
+        if u.status_code in (200, 201):
+            return f"ok (default_value 30 pose, HTTP {u.status_code})"
+        essais.append(_erreur_courte(u))
+    return "refuse par l'API : " + " | ".join(essais)[:300]
 
 
 @workflows.activity()
@@ -212,6 +230,13 @@ async def creer_champs_spv(dry_run: bool) -> dict:
             if cle in existants:
                 item.update(statut="existe", api_name=existants[cle]["api_name"],
                             data_type_reel=existants[cle]["data_type"])
+                # Ratio d'apport : tenter de fixer la valeur par defaut 30 %
+                # (demande d'Olivier : l'affichage doit montrer le ratio pris
+                # pour le calcul, meme sur une affaire pas encore chiffree).
+                if spec["label"] == L_RATIO and not dry_run \
+                        and existants[cle].get("id"):
+                    item["defaut_30"] = await _fixer_defaut_ratio(
+                        client, headers, existants[cle]["id"])
                 resultat.append(item)
                 continue
             if dry_run:
@@ -326,8 +351,9 @@ async def _chiffrer_un(client, headers, apis, deal, dry_run,
         apis["Coûts SPV"]: cout,
         apis["Frais de montage facturés"]: frais,
         apis[L_MONTANT_FINANCER]: montant_finance,
-        apis["Montant de l'apport SPV"]: apport,
-    }]}
+        apis[L_RATIO]: ratio,  # ratio TOUJOURS ecrit, meme inchange :
+        apis["Montant de l'apport SPV"]: apport,  # l'affichage doit montrer
+    }]}  # ce qui a servi au calcul (demande d'Olivier du 17/12)
     w = await client.put(f"{ZOHO_CRM}/{MODULE}", headers=headers, json=payload)
     if w.status_code not in (200, 201):
         return {**calcul, "erreur_ecriture": _erreur_courte(w),
@@ -337,7 +363,7 @@ async def _chiffrer_un(client, headers, apis, deal, dry_run,
     verif = {
         l: relu.get(apis[l]) for l in
         ["Coûts SPV", "Frais de montage facturés",
-         L_MONTANT_FINANCER, "Montant de l'apport SPV"]}
+         L_MONTANT_FINANCER, L_RATIO, "Montant de l'apport SPV"]}
     return {**calcul, "ecrit": True, "verification_relecture": verif}
 
 
